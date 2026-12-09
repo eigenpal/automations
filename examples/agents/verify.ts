@@ -1,54 +1,50 @@
-import type { ResourceDefinition, ResourceFile } from '@eigenpal/automations';
-import { compileAgent, resolveDirectoryResource } from '@eigenpal/automations/compiler';
-import { Glob } from 'bun';
+import type { ResourceFile } from '@eigenpal/automations';
+import { compileAgent, projectFile } from '@eigenpal/automations/compiler';
+import { Glob, plugin } from 'bun';
+import { dirname, relative } from 'node:path';
 
-// Verification harness only: the deployment compiler performs directory capture for real runs.
-const resolved = new Map<string, ResourceDefinition>();
-const resourceDirectories = {
-  policy: 'resources/knowledge/tax-policy/',
-  style: 'resources/rules/invoice-style/',
-  summary: 'resources/templates/invoice-summary/',
-  checks: 'resources/skills/invoice-checks/',
-};
-for (const [alias, directory] of Object.entries(resourceDirectories)) {
-  const path = directory + 'resource.ts';
-  const declaration = (await import('./' + path)).default;
-  const files: Record<string, ResourceFile> = {};
-  for await (const name of new Glob('**/*').scan({
-    cwd: import.meta.dir + '/' + directory,
-    onlyFiles: true,
-  })) {
-    if (name === 'resource.ts') continue;
-    const file = Bun.file(import.meta.dir + '/' + directory + name);
-    files[name] = /\.(md|txt|csv|json|py|js|ts)$/.test(name)
-      ? await file.text()
-      : { encoding: 'base64', content: Buffer.from(await file.arrayBuffer()).toString('base64') };
-  }
-  resolved.set(alias, resolveDirectoryResource(declaration, files));
+// Verification harness only: `eigenpal check` and the deployment compiler capture imported files for
+// real runs. Here an import of a .md, .docx or SKILL.md becomes the same reference, with its bytes.
+const root = import.meta.dir;
+async function captured(path: string): Promise<ResourceFile> {
+  const file = Bun.file(path);
+  return /\.(md|txt|csv|json|py|js|ts)$/.test(path)
+    ? await file.text()
+    : { encoding: 'base64', content: Buffer.from(await file.arrayBuffer()).toString('base64') };
 }
+plugin({
+  name: 'project-files',
+  setup(build) {
+    build.onLoad({ filter: /\.(docx|xlsx|pdf|md|txt|csv)$/ }, async ({ path }) => {
+      const skill = path.endsWith('/SKILL.md');
+      const reference = skill
+        ? { kind: 'skill' as const, path: relative(root, dirname(path)) }
+        : { kind: 'file' as const, path: relative(root, path) };
+      const files: Record<string, ResourceFile> = {};
+      if (skill)
+        for await (const name of new Glob('**/*').scan({ cwd: dirname(path), onlyFiles: true }))
+          files[name] = await captured(`${dirname(path)}/${name}`);
+      else files[reference.path.split('/').pop()!] = await captured(path);
+      return { exports: { default: projectFile(reference, files) }, loader: 'object' };
+    });
+  },
+});
 
-import empty from './agents/invoice/variants/empty.ts';
-import evaluated, { customPass, filesystemEvaluated } from './agents/invoice/variants/evaluated.ts';
-import functional from './agents/invoice/variants/functional.ts';
-import projectRoot from './agents/invoice/variants/project-root.ts';
-import repository from './agents/invoice/variants/repository.ts';
+const { default: empty } = await import('./agents/invoice/variants/empty.ts');
+const evaluatedModule = await import('./agents/invoice/variants/evaluated.ts');
+const { default: functional } = await import('./agents/invoice/variants/functional.ts');
+const { default: projectRoot } = await import('./agents/invoice/variants/project-root.ts');
+const { default: repository } = await import('./agents/invoice/variants/repository.ts');
 
 const definitions = [
   functional,
   repository,
   projectRoot,
   empty,
-  evaluated,
-  customPass,
-  filesystemEvaluated,
-].map((definition) =>
-  compileAgent({
-    ...definition,
-    resources: Object.fromEntries(
-      Object.keys(definition.resources ?? {}).map((alias) => [alias, resolved.get(alias)!])
-    ),
-  })
-);
+  evaluatedModule.default,
+  evaluatedModule.customPass,
+  evaluatedModule.filesystemEvaluated,
+].map((definition) => compileAgent(definition));
 function check(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);
 }
@@ -56,8 +52,15 @@ check(definitions[0]!.manifest.filesystem === false, 'Functional agent must not 
 check(definitions[1]!.manifest.filesystem === true, 'Repository agent must opt into a sandbox');
 check(definitions[1]!.manifest.workspace?.cwd === undefined, 'Default cwd must remain omitted');
 check(
-  Object.keys(definitions[1]!.resources ?? {}).length === 4,
-  'All four resources must survive compilation'
+  Object.keys(definitions[1]!.resources ?? {}).length === 3 &&
+    Object.keys(definitions[1]!.resources?.files?.files ?? {}).length === 2,
+  'Its files (two documents, a template and a skill) must survive compilation'
+);
+check(
+  definitions[0]!.manifest.instructions?.endsWith(
+    'Use a concise factual summary and preserve the currency.'
+  ) === true,
+  'Instructions must join their text and the style file in order'
 );
 check(
   definitions[2]!.manifest.workspace?.cwd === '.',
@@ -75,5 +78,5 @@ check(
   'Filesystem variant must retain all evaluators and its pass rule'
 );
 console.log(
-  'PASS: seven agent definitions, imported shared resources, filesystem modes and both evaluation decisions. No agents or model calls were executed.'
+  'PASS: seven agent definitions, imported files and a skill, filesystem modes and both evaluation decisions. No agents or model calls were executed.'
 );

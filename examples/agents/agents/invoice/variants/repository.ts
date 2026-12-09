@@ -1,13 +1,13 @@
 import { createAgent } from '@eigenpal/automations';
-import policy from '../../../resources/knowledge/tax-policy/resource.ts';
-import style from '../../../resources/rules/invoice-style/resource.ts';
-import checks from '../../../resources/skills/invoice-checks/resource.ts';
-import summary from '../../../resources/templates/invoice-summary/resource.ts';
+import style from '../../../policies/invoice-style.md';
+import summary from '../../../policies/invoice-summary.docx';
+import policy from '../../../policies/tax-policy.md';
+import checks from '../../../skills/invoice-checks/SKILL.md';
 import { invoiceOutput } from '../shared/invoice-schema.ts';
 
-// Instructions come from this folder's AGENT.md. cwd defaults to this folder.
+// Instructions come from this folder's AGENT.md (no instructions given). cwd defaults to this folder.
 export default createAgent({
-  name: 'Repository invoice agent',
+  title: 'Repository invoice agent',
   outputSchema: invoiceOutput,
-  resources: { policy, style, summary },
-}).withFilesystem({ skills: { checks } });
+  files: [style, policy, summary, checks],
+}).withFilesystem();

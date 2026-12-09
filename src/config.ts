@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { executionGuardSchema } from './capabilities.js';
+import { INSTRUCTIONS_MAX_CHARS } from './resources.js';
 
 export const filesystemOptionsSchema = z
   .strictObject({
@@ -38,6 +38,15 @@ export const filesystemOptionsSchema = z
           )
           .optional(),
       })
+      .optional(),
+    // The shape of a workflow step's `env` (`ENV_NAME` of the workflow engine).
+    env: z
+      .array(
+        z
+          .string()
+          .regex(/^[A-Z_][A-Z0-9_]*$/, 'Variable names are uppercase letters, digits and "_"')
+      )
+      .max(100)
       .optional(),
   })
   .superRefine((value, context) => {
@@ -84,19 +93,33 @@ function safePath(value: string): boolean {
 }
 
 // Deliberately no defaults: preserve omitted fields for the existing platform parser.
+const positiveInteger = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const agentConfigSchema = z.strictObject({
-  name: z.string().min(1),
+  /** What people see. The agent's name is its folder's name. */
+  title: z
+    .string({
+      error: (issue) =>
+        issue.input === undefined
+          ? "title is required: the name people see, for example createAgent({ title: 'Invoice reader', ... }). The agent's own name is its folder's"
+          : undefined,
+    })
+    .min(1),
   description: z.string().optional(),
   model: z.string().optional(),
   instructions: z
     .string()
     .min(1)
-    .max(128 * 1024)
+    .max(INSTRUCTIONS_MAX_CHARS)
     .refine((v) => v.trim().length > 0)
     .optional(),
   filesystem: z.boolean().optional(),
   workspace: filesystemOptionsSchema.optional(),
-  guards: z.array(executionGuardSchema).max(32).optional(),
+  /** At most this many model requests, retries included. */
+  maxTurns: positiveInteger.optional(),
+  /** Milliseconds of active execution, preparation included and time parked for a person excluded. */
+  timeout: positiveInteger.optional(),
+  /** At most this many model credits (one credit is one cent). */
+  maxCredits: z.number().positive().finite().optional(),
   triggers: z
     .strictObject({
       api: z.boolean().optional(),

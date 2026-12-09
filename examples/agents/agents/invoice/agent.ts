@@ -1,16 +1,20 @@
 import { createAgent } from '@eigenpal/automations';
-import policy from '../../resources/knowledge/tax-policy/resource.ts';
-import style from '../../resources/rules/invoice-style/resource.ts';
-import checks from '../../resources/skills/invoice-checks/resource.ts';
-import summary from '../../resources/templates/invoice-summary/resource.ts';
+import style from '../../policies/invoice-style.md';
+import summary from '../../policies/invoice-summary.docx';
+import policy from '../../policies/tax-policy.md';
+import checks from '../../skills/invoice-checks/SKILL.md';
+import agentMd from './AGENT.md';
 import { calculateTotal } from './shared/calculate-total.ts';
 import { invoiceInput, invoiceOutput } from './shared/invoice-schema.ts';
 
 export default createAgent({
-  name: 'Invoice reviewer',
+  title: 'Invoice reviewer',
   inputSchema: invoiceInput,
   outputSchema: invoiceOutput,
-  resources: { policy, style, summary },
+  // Always read: AGENT.md, then the style guide. Looked up when needed: the policy, the summary template
+  // (Word: also fillable) and the checks skill.
+  instructions: [agentMd, style],
+  files: [policy, summary, checks],
   tools: { calculateTotal },
   triggers: { api: true },
-}).withFilesystem({ skills: { checks } });
+}).withFilesystem();

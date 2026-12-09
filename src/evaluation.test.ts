@@ -5,7 +5,7 @@ import { createAgent, exactDiff, llmJudge, weightedScore } from './index';
 
 const base = () =>
   createAgent({
-    name: 'Invoice',
+    title: 'Invoice',
     outputSchema: z.object({ total: z.number(), summary: z.string() }),
   });
 describe('fluent evaluations', () => {
@@ -23,7 +23,7 @@ describe('fluent evaluations', () => {
     expect(completed).not.toHaveProperty('defineEvalPass');
     expect(completed.config.workspace?.cwd).toBeNull();
     expect(compileAgent(completed).evaluation).toEqual({
-      evaluators: { fields: { kind: 'exact-diff' } },
+      evaluators: { fields: { kind: 'exact_diff' } },
       pass: { kind: 'callback' },
     });
     expect(Object.isFrozen(completed.evaluation?.evaluators)).toBe(true);
@@ -104,7 +104,7 @@ describe('fluent evaluations', () => {
       evaluators: {
         positive: { kind: 'custom' },
         meaning: {
-          kind: 'llm-judge',
+          kind: 'llm_judge',
           prompt: 'Compare the invoice summary.',
           model: 'judge-model',
         },
@@ -143,7 +143,7 @@ describe('fluent evaluations', () => {
     for (const name of ['__proto__', 'prototype', 'constructor', 'bad space', ''])
       expect(() => base().defineEvaluator(name as never, () => 1)).toThrow('name');
     expect(Object.keys(chain.evaluation!.evaluators)).toEqual(['quality']);
-    expect(() => createAgent({ name: 'old', evaluators: {} } as never)).toThrow();
+    expect(() => createAgent({ title: 'old', evaluators: {} } as never)).toThrow();
   });
   test('preserves advanced comparison options without source function serialization', () => {
     const definition = base()
@@ -155,11 +155,12 @@ describe('fluent evaluations', () => {
         })
       )
       .defineEvalPass((scores) => scores.fields === 1);
-    expect(compileAgent(definition).evaluation?.evaluators.fields?.options).toEqual({
-      rules: { $: { numericTolerance: 0.01, allowExtraFields: false } },
+    expect(compileAgent(definition).evaluation?.evaluators.fields).toEqual({
+      kind: 'exact_diff',
+      options: { rules: { $: { numericTolerance: 0.01, allowExtraFields: false } } },
     });
     expect(() =>
-      exactDiff({ select: () => ({}), options: { rules: { $: {} }, numericTolerance: 0 } })
+      exactDiff({ select: () => ({}), options: { rules: { $: {} }, numericTolerance: 0 } as never })
     ).toThrow();
     expect(() =>
       exactDiff({
@@ -192,7 +193,7 @@ describe('fluent evaluations', () => {
     expect(() =>
       compileAgent(
         forged({
-          evaluators: { x: { kind: 'llm-judge', prompt: 'short', select: () => ({}) } },
+          evaluators: { x: { kind: 'llm_judge', prompt: 'short', select: () => ({}) } },
           pass: { kind: 'callback', evaluate: () => true },
         })
       )
@@ -227,7 +228,7 @@ describe('synchronous evaluation declarations', () => {
     expect(() => exactDiff({ select: evaluate })).toThrow(
       'exactDiff.select must be a synchronous callback'
     );
-    expect(() => base().defineEvaluator('score', { kind: 'exact-diff', select: evaluate })).toThrow(
+    expect(() => base().defineEvaluator('score', { kind: 'exact_diff', select: evaluate })).toThrow(
       'exactDiff.select must be a synchronous callback'
     );
     expect(() => llmJudge({ prompt: 'Compare the invoice answers.', select: evaluate })).toThrow(
@@ -263,4 +264,16 @@ describe('synchronous evaluation declarations', () => {
     );
     expect(calls).toBe(0);
   });
+});
+
+test('exactDiff takes rules only: the 0.x global options are refused', () => {
+  for (const options of [
+    { paths: ['total'] },
+    { unorderedPaths: ['lines'] },
+    { numericTolerance: 0.01 },
+    { allowExtraFields: false },
+  ])
+    expect(() => exactDiff({ select: () => ({}), options: options as never })).toThrow(
+      'Unrecognized key'
+    );
 });

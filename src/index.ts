@@ -1,4 +1,4 @@
-import { assertSynchronousTool } from './capabilities.js';
+import { z } from 'zod';
 import { agentConfigSchema, filesystemOptionsSchema } from './config.js';
 import type {
   AgentConfig,
@@ -7,14 +7,23 @@ import type {
   DefinitionSchema,
   FilesystemOptions,
 } from './definition.js';
-import type { Evaluator, EvaluatorInput } from './evaluation.js';
 import {
-  freezeEvaluationData,
-  normalizeEvaluator,
-  validateEvaluatorName,
-  validateWeightedPass,
-} from './evaluation.js';
-import { resourceDeclarationMapSchema as resourceMapSchema } from './resources.js';
+  addEvaluator as addToChain,
+  closeEvaluation,
+  EMPTY_EVALUATION,
+  type EvaluationState,
+} from './evaluation-chain.js';
+import type { EvaluatorInput } from './evaluation.js';
+import { freezeEvaluationData } from './evaluation.js';
+import {
+  agentFilesSchema,
+  checkAgentFiles,
+  checkInstructionFiles,
+  instructionsSchema,
+  refuseSkillInstructions,
+} from './resources.js';
+import { DefinitionError } from './workflow/errors.js';
+import type { ProjectFile } from './workflow/values.js';
 
 export type {
   AgentConfig,
@@ -27,59 +36,90 @@ export type {
   CompiledAgent,
   CompiledDefinition,
   DefinitionSchema,
+  EvaluatorName,
   FilesystemOptions,
   InferInput,
   InferOutput,
+  Instructions,
   JsonSchema,
   JsonValue,
 } from './definition.js';
 
-/** Define an agent. Instructions may be inline or resolved from package-local AGENT.md. */
+/**
+ * A zod parse whose failure is a {@link DefinitionError} that names the call. With `field`, the value is that
+ * option's, and its issues' paths start with it (`files.2`).
+ */
+function definitionParse<T>(
+  schema: z.ZodType<T>,
+  value: unknown,
+  where: string,
+  field?: string
+): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success)
+    // `issues` stays on the error: the platform's agent compiler reports the field from it.
+    throw Object.assign(
+      new DefinitionError(`${where}: ${z.prettifyError(parsed.error).replace(/\n/g, '; ')}`),
+      {
+        issues: field
+          ? parsed.error.issues.map((issue) => ({ ...issue, path: [field, ...issue.path] }))
+          : parsed.error.issues,
+      }
+    );
+  return parsed.data;
+}
+
+/**
+ * Define an agent: an `agent.ts` in a folder of its own default-exports it. The folder's name is the agent's
+ * name in the project; `title` is what people see.
+ */
 export function createAgent<
   I extends DefinitionSchema | undefined = undefined,
   O extends DefinitionSchema | undefined = undefined,
 >(options: AgentOptions<I, O>): AgentDefinition<I, O> {
-  const { inputSchema, outputSchema, tools, resources, ...config } = options;
-  const portable = resourceMapSchema.parse(resources ?? {});
-  if (Object.values(portable).some((resource) => resource.kind === 'skill'))
-    throw new Error('Skills require .withFilesystem({ skills })');
+  const { inputSchema, outputSchema, tools, instructions, files, ...config } = options;
+  // Instructions that are text only stay text (the manifest's `instructions`); with a file, compileAgent joins
+  // them from the captured file.
+  if (instructions !== undefined) refuseSkillInstructions(instructions);
+  const parts =
+    instructions === undefined
+      ? []
+      : (definitionParse(
+          instructionsSchema,
+          instructions,
+          'createAgent({ instructions })',
+          'instructions'
+        ) as string | ProjectFile | (string | ProjectFile)[]);
+  const list = (Array.isArray(parts) ? parts : [parts]) as (string | ProjectFile)[];
+  checkInstructionFiles(list);
+  const withFile = list.some((part) => typeof part !== 'string');
+  const agentFiles = definitionParse(
+    agentFilesSchema,
+    files ?? [],
+    'createAgent({ files })',
+    'files'
+  );
+  checkAgentFiles(agentFiles);
   const toolMap = tools === undefined ? undefined : Object.freeze({ ...tools });
-  const parsed = agentConfigSchema.omit({ filesystem: true, workspace: true }).parse(config);
+  const parsed = definitionParse(
+    agentConfigSchema.omit({ filesystem: true, workspace: true }),
+    {
+      ...config,
+      ...(instructions === undefined || withFile
+        ? {}
+        : { instructions: (list as string[]).join('\n\n') }),
+    },
+    'createAgent()'
+  );
   function build(
     config: AgentConfig,
-    evaluators: Record<string, Evaluator<unknown>> = {},
-    pass?: unknown,
-    attached = portable
+    evaluation: EvaluationState = EMPTY_EVALUATION
   ): AgentDefinition<I, O> {
-    const names = Object.keys(evaluators);
-    const addEvaluator = (name: string, input: EvaluatorInput<unknown>) => {
-      validateEvaluatorName(name);
-      if (Object.hasOwn(evaluators, name)) throw new Error(`Duplicate evaluator: ${name}`);
-      if (names.length >= 32) throw new Error('At most 32 evaluators are supported');
-      const evaluator = normalizeEvaluator(input);
-      return build(
-        config,
-        { ...evaluators, [name]: Object.freeze({ ...evaluator }) },
-        undefined,
-        attached
-      );
-    };
-    const defineEvalPass = (input: unknown) => {
-      const descriptor =
-        typeof input === 'function'
-          ? { kind: 'callback', evaluate: input }
-          : (input as { kind: string; weights: object; threshold: number });
-      if (descriptor?.kind === 'weighted')
-        validateWeightedPass(descriptor as { weights: object; threshold: number }, names);
-      else if (
-        descriptor?.kind !== 'callback' ||
-        typeof (descriptor as { evaluate?: unknown }).evaluate !== 'function'
-      )
-        throw new Error('Invalid evaluation pass');
-      if (descriptor.kind === 'callback')
-        assertSynchronousTool((descriptor as { evaluate: unknown }).evaluate, 'evaluation.pass');
-      return build(config, evaluators, freezeEvaluationData({ ...descriptor }), attached);
-    };
+    const names = Object.keys(evaluation.evaluators);
+    const pass = evaluation.pass;
+    const addEvaluator = (name: string, input: EvaluatorInput<unknown>) =>
+      build(config, addToChain(evaluation, name, input));
+    const defineEvalPass = (input: unknown) => build(config, closeEvaluation(evaluation, input));
     const freeze = <T>(value: T): T => {
       if (value && typeof value === 'object') {
         for (const nested of Object.values(value)) freeze(nested);
@@ -89,7 +129,8 @@ export function createAgent<
     };
     return Object.freeze({
       kind: 'agent' as const,
-      ...(Object.keys(attached).length ? { resources: freezeEvaluationData(attached) } : {}),
+      ...(withFile ? { instructions: freezeEvaluationData(list) } : {}),
+      ...(agentFiles.length ? { files: freezeEvaluationData(agentFiles) } : {}),
       ...(toolMap === undefined ? {} : { tools: toolMap }),
       config: freeze(config),
       ...(inputSchema === undefined ? {} : { inputSchema }),
@@ -97,19 +138,13 @@ export function createAgent<
       ...(names.length
         ? {
             evaluation: Object.freeze({
-              evaluators: Object.freeze({ ...evaluators }),
+              evaluators: evaluation.evaluators,
               ...(pass ? { pass } : {}),
             }),
           }
         : {}),
       withFilesystem(options: FilesystemOptions = {}) {
-        const { skills, ...settings } = options;
-        const workspace = filesystemOptionsSchema.parse(settings);
-        const parsedSkills = resourceMapSchema.parse(skills ?? {});
-        if (Object.values(parsedSkills).some((resource) => resource.kind !== 'skill'))
-          throw new Error('Use resources for knowledge, rules and templates');
-        if (Object.keys(parsedSkills).some((name) => Object.hasOwn(portable, name)))
-          throw new Error('Duplicate resource name');
+        const workspace = definitionParse(filesystemOptionsSchema, options, '.withFilesystem()');
         const { workspace: _previous, ...base } = config;
         return build(
           {
@@ -117,9 +152,7 @@ export function createAgent<
             filesystem: true,
             ...(Object.keys(workspace).length ? { workspace } : {}),
           },
-          evaluators,
-          pass,
-          { ...portable, ...parsedSkills }
+          evaluation
         );
       },
       ...(pass
@@ -132,8 +165,14 @@ export function createAgent<
   return build(parsed);
 }
 
-export { createTool, maxCredits, maxTimeMs, maxTurns } from './capabilities.js';
-export type { CompiledTool, ExecutionGuard, ToolDefinition } from './capabilities.js';
+export { createTool } from './capabilities.js';
+export type { CompiledTool, ToolContext, ToolDefinition } from './capabilities.js';
+export type {
+  EigenPalConfig,
+  EigenPalEnvironment,
+  EigenPalModels,
+  EigenPalPullRequests,
+} from './project-config.js';
 
 export { exactDiff, llmJudge, weightedScore } from './evaluation.js';
 export type {
@@ -153,14 +192,55 @@ export type {
   WeightedPass,
 } from './evaluation.js';
 
-export { createKnowledge, createRule, createSkill, createTemplate } from './resources.js';
+export type { BinaryAsset, ResourceDefinition, ResourceFile, TextAsset } from './resources.js';
+
+// ------------------------------------------------------------------ workflows (SDK 1.0.0)
+export type { Manifest, OutlineNode } from './workflow/core.js';
+export { days, hours, minutes, seconds } from './workflow/durations.js';
+export type { RawJsonSchema } from './workflow/engine.js';
+export {
+  DefinitionError,
+  NotDeterministicError,
+  SelectorError,
+  StepFailedError,
+} from './workflow/errors.js';
+export type { StepOutputs } from './workflow/outputs.js';
+export type { StepInputs } from './workflow/registry.generated.js';
+export { createStep, createWorkflow, file, jsonSchema } from './workflow/types.js';
 export type {
-  BinaryAsset,
-  DirectoryResource,
-  PortableResource,
-  ResourceDeclaration,
-  ResourceDefinition,
-  ResourceFile,
-  Skill,
-  TextAsset,
-} from './resources.js';
+  Agents,
+  Cases,
+  Context,
+  EvaluableWorkflow,
+  Executing,
+  FileOptions,
+  Flow,
+  Invoked,
+  Lanes,
+  NotASetting,
+  Retry,
+  RunResult,
+  Started,
+  StepContext,
+  StepRun,
+  StepType,
+  Triggers,
+  WebhookTrigger,
+  Workflow,
+  WorkflowEvaluators,
+  WorkflowOptions,
+  WorkflowRunOptions,
+  Workflows,
+} from './workflow/types.js';
+export type {
+  EnvRef,
+  FileRef,
+  ParsedDocument,
+  ParsedPage,
+  ProjectFile,
+  ProjectSkill,
+  SchemaLike,
+  Text,
+} from './workflow/values.js';
+
+export type { WebhookTriggerOptions } from './webhook-trigger.js';

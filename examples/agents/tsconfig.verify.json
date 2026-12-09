@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["bun"]
+    "types": ["bun", "@eigenpal/automations/files"]
   },
   "include": ["verify.ts"],
   "exclude": ["node_modules"]

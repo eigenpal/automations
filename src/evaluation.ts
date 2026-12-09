@@ -33,18 +33,13 @@ type ArrayIdentityPath<P, D extends number = 4> = [D] extends [0]
     : P extends object
       ? { [K in keyof P]: ArrayIdentityPath<NonNullable<P[K]>, Previous[D]> }[keyof P]
       : never;
-export type SelectedDiffOptions<P> = Omit<
-  ExactDiffOptions,
-  'rules' | 'paths' | 'unorderedPaths'
-> & {
+export type SelectedDiffOptions<P> = {
   rules?: Partial<
     Record<
       '$' | ProjectionPath<P>,
       Omit<ExactDiffRule, 'matchBy'> & { matchBy?: ArrayIdentityPath<P> | ArrayIdentityPath<P>[] }
     >
   >;
-  paths?: ProjectionPath<P>[];
-  unorderedPaths?: ProjectionPath<P>[];
 };
 /** Stored expected answers may be partial; they are never exposed to the agent. */
 export type DeepPartial<T> = T extends readonly unknown[]
@@ -53,83 +48,115 @@ export type DeepPartial<T> = T extends readonly unknown[]
     ? { [K in keyof T]?: DeepPartial<T[K]> }
     : T;
 
-export interface EvaluationContext<T> {
+/** A file of a dataset example's input, as evaluators get it (`input/<name>` in the example's folder). */
+export type ExampleFileRef = {
+  readonly $file: string;
+  /** For a model judge: the file's text (a PDF with a text layer or a text file), added by EigenPal. */
+  readonly text?: string;
+  /** For a model judge: why the file has no text (a scan, an image, an office file). */
+  readonly unreadable?: string;
+};
+/**
+ * The example's input.json as evaluators get it: the automation's input type, read only, with each file
+ * input as an {@link ExampleFileRef}. Without a typed input it is plain JSON.
+ */
+export type ExampleInput<T> = unknown extends T
+  ? JsonProjection
+  : T extends { readonly fileId: string }
+    ? ExampleFileRef
+    : T extends readonly (infer U)[]
+      ? readonly ExampleInput<U>[]
+      : T extends object
+        ? { readonly [K in keyof T]: ExampleInput<T[K]> }
+        : T;
+
+export interface EvaluationContext<T, In = JsonProjection> {
   readonly actual: DeepReadonly<T>;
   readonly expected: DeepReadonly<DeepPartial<T>> | undefined;
+  /**
+   * The run's input (the example's input.json), for a judge or a custom score that checks the output
+   * against its source: quotes against the contract, totals against the invoice. Typed as the automation's
+   * input; a file in it is a `{ "$file": "input/<name>" }` reference, and a model judge receives the file's
+   * text with it. Undefined when the example has none, and for exact comparisons, which compare outputs only.
+   */
+  readonly input?: ExampleInput<In>;
 }
-export type EvaluationCallback<T> = (context: EvaluationContext<T>) => number;
+export type EvaluationCallback<T, In = JsonProjection> = (
+  context: EvaluationContext<T, In>
+) => number;
 export interface ExactDiffRule {
   ignore?: true;
   order?: 'ordered' | 'unordered';
-  items?: 'at-least' | 'at-most' | 'exactly';
+  items?: 'at_least' | 'at_most' | 'exactly';
   matchBy?: string | string[];
   allowExtraFields?: boolean;
   numericTolerance?: number;
 }
 export interface ExactDiffOptions {
+  /** Comparison rules by path; `$` is the whole selected value, and deeper rules inherit from it. */
   rules?: Record<string, ExactDiffRule>;
-  paths?: string[];
-  unorderedPaths?: string[];
-  numericTolerance?: number;
-  allowExtraFields?: boolean;
 }
-const exactOptionsSchema = z
-  .strictObject({
-    rules: z
-      .record(
-        z.string().min(1),
-        z
-          .strictObject({
-            ignore: z.literal(true).optional(),
-            order: z.enum(['ordered', 'unordered']).optional(),
-            items: z.enum(['at-least', 'at-most', 'exactly']).optional(),
-            matchBy: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
-            allowExtraFields: z.boolean().optional(),
-            numericTolerance: z.number().finite().nonnegative().optional(),
-          })
-          .superRefine((rule, ctx) => {
-            if (rule.ignore && Object.keys(rule).length > 1)
-              ctx.addIssue({
-                code: 'custom',
-                message: 'An ignore rule cannot include other options',
-              });
-            if (rule.matchBy && rule.order !== 'unordered')
-              ctx.addIssue({ code: 'custom', message: 'matchBy requires unordered order' });
-          })
-      )
-      .optional(),
-    paths: z.array(z.string().min(1)).optional(),
-    unorderedPaths: z.array(z.string().min(1)).optional(),
-    numericTolerance: z.number().finite().nonnegative().optional(),
-    allowExtraFields: z.boolean().optional(),
-  })
-  .superRefine((value, ctx) => {
-    if (
-      value.rules &&
-      ['paths', 'unorderedPaths', 'numericTolerance', 'allowExtraFields'].some(
-        (key) => key in value
-      )
+const exactOptionsSchema = z.strictObject({
+  rules: z
+    .record(
+      z.string().min(1),
+      z
+        .strictObject({
+          ignore: z.literal(true).optional(),
+          order: z.enum(['ordered', 'unordered']).optional(),
+          items: z.enum(['at_least', 'at_most', 'exactly']).optional(),
+          matchBy: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+          allowExtraFields: z.boolean().optional(),
+          numericTolerance: z.number().finite().nonnegative().optional(),
+        })
+        .superRefine((rule, ctx) => {
+          if (rule.ignore && Object.keys(rule).length > 1)
+            ctx.addIssue({
+              code: 'custom',
+              message: 'An ignore rule cannot include other options',
+            });
+          if (rule.matchBy && rule.order !== 'unordered')
+            ctx.addIssue({ code: 'custom', message: 'matchBy requires unordered order' });
+        })
     )
-      ctx.addIssue({ code: 'custom', message: 'Cannot mix rules with global comparison options' });
-  });
+    .optional(),
+});
 export interface ExactDiffEvaluator<T> {
-  readonly kind: 'exact-diff';
+  readonly kind: 'exact_diff';
   readonly options?: ExactDiffOptions;
-  /** Applied to actual and expected separately. */
-  readonly select: (output: DeepReadonly<DeepPartial<T>>) => JsonProjection;
+  /**
+   * Applied to actual and expected separately. It gets the declared output type: `eigenpal check` holds
+   * expected.json to the output schema (only a judge's `judgedOnly` fields may be left out), and a
+   * selected value that is missing fails the comparison either way.
+   */
+  readonly select: (output: DeepReadonly<T>) => JsonProjection;
 }
-export interface LlmJudgeEvaluator<T> {
-  readonly kind: 'llm-judge';
+export interface LlmJudgeEvaluator<T, In = JsonProjection> {
+  readonly kind: 'llm_judge';
   readonly prompt: string;
-  readonly select: (context: EvaluationContext<T>) => JsonProjection;
+  readonly select: (context: EvaluationContext<T, In>) => JsonProjection;
   readonly model?: string;
+  /**
+   * Output fields only this judge grades, with no expected value (free text such as an email). The dataset's
+   * expected.json may leave them out and `eigenpal check` does not ask for them. Dotted paths: `message`,
+   * `letter.body`.
+   */
+  readonly judgedOnly?: readonly string[];
+  /**
+   * `false`: the judge sees only what `select` returns, not the run's input as well. Default `true`.
+   */
+  readonly input?: boolean;
 }
-export interface CustomEvaluator<T> {
+export interface CustomEvaluator<T, In = JsonProjection> {
   readonly kind: 'custom';
-  readonly evaluate: EvaluationCallback<T>;
+  readonly evaluate: EvaluationCallback<T, In>;
 }
-export type Evaluator<T> = ExactDiffEvaluator<T> | LlmJudgeEvaluator<T> | CustomEvaluator<T>;
-export type EvaluatorInput<T> = EvaluationCallback<T> | Evaluator<T>;
+export type Evaluator<T, In = JsonProjection> =
+  | ExactDiffEvaluator<T>
+  | LlmJudgeEvaluator<T, In>
+  | CustomEvaluator<T, In>;
+/** What `.defineEvaluator(name, ...)` takes: `T` is the automation's output type, `In` its input type. */
+export type EvaluatorInput<T, In = JsonProjection> = EvaluationCallback<T, In> | Evaluator<T, In>;
 export interface WeightedPass<S extends Record<string, number>> {
   readonly kind: 'weighted';
   readonly weights: S;
@@ -150,12 +177,9 @@ export interface AgentEvaluation<
 export interface CompiledEvaluation {
   evaluators: Record<
     string,
-    {
-      kind: 'custom' | 'exact-diff' | 'llm-judge';
-      prompt?: string;
-      model?: string;
-      options?: ExactDiffOptions;
-    }
+    | { kind: 'custom' }
+    | { kind: 'exact_diff'; options?: ExactDiffOptions }
+    | { kind: 'llm_judge'; prompt: string; model?: string; judgedOnly?: string[] }
   >;
   pass:
     | { kind: 'callback' }
@@ -164,25 +188,39 @@ export interface CompiledEvaluation {
 
 /** Compare a typed projection, keeping full dataset expected answers unchanged. */
 export function exactDiff<T, const P extends JsonProjection>(options: {
-  select: (output: DeepReadonly<DeepPartial<T>>) => P;
+  select: (output: DeepReadonly<T>) => P;
   options?: SelectedDiffOptions<P>;
 }): ExactDiffEvaluator<T> {
   if (typeof options.select !== 'function') throw new Error('exactDiff requires select');
   assertSynchronousTool(options.select, 'exactDiff.select');
   return Object.freeze({
-    kind: 'exact-diff',
+    kind: 'exact_diff',
     select: options.select,
     ...(options.options
       ? { options: freezeEvaluationData(exactOptionsSchema.parse(options.options)) }
       : {}),
   });
 }
-/** Judge only the explicitly selected data through the worker model connection. */
-export function llmJudge<T>(options: {
+/** The most output fields one judge declares as judged only, and the longest such path. */
+const MAX_JUDGED_ONLY = 64;
+const MAX_JUDGED_PATH = 256;
+
+/**
+ * Judge the selected data through the worker model connection. `select` sees the run's `actual` output,
+ * the example's `expected` output and its `input`. The judge also sees the run's input by default (with the
+ * text of its readable files, and its images for a model that reads images) unless `select` returns it;
+ * `input: false` turns that off, so the judge sees only what `select` returns. Facts in neither belong in
+ * `prompt`. Calls use a fixed seed and temperature 0 where the model accepts them. Name free-text fields
+ * that only this judge grades in `judgedOnly`, so a dataset may leave them out of expected.json.
+ */
+export function llmJudge<T, In = JsonProjection>(options: {
   prompt: string;
-  select: (context: EvaluationContext<T>) => JsonProjection;
+  select: (context: EvaluationContext<T, In>) => JsonProjection;
   model?: string;
-}): LlmJudgeEvaluator<T> {
+  judgedOnly?: readonly (keyof T & string)[] | readonly string[];
+  /** `false`: show the judge only what `select` returns, not the run's input too. Default `true`. */
+  input?: boolean;
+}): LlmJudgeEvaluator<T, In> {
   if (
     !options.prompt.trim() ||
     options.prompt.length > 128 * 1024 ||
@@ -193,7 +231,33 @@ export function llmJudge<T>(options: {
   assertSynchronousTool(options.select, 'llmJudge.select');
   if (options.model !== undefined && !options.model.trim())
     throw new Error('llmJudge model cannot be empty');
-  return Object.freeze({ kind: 'llm-judge', ...options });
+  if (options.input !== undefined && typeof options.input !== 'boolean')
+    throw new Error('llmJudge input must be true or false');
+  const { judgedOnly, input, ...rest } = options;
+  if (judgedOnly !== undefined) {
+    if (
+      !Array.isArray(judgedOnly) ||
+      judgedOnly.length > MAX_JUDGED_ONLY ||
+      judgedOnly.some(
+        (path) =>
+          typeof path !== 'string' ||
+          !path.trim() ||
+          path.length > MAX_JUDGED_PATH ||
+          path.split('.').some((part) => !part)
+      )
+    )
+      throw new Error(
+        `llmJudge judgedOnly takes up to ${MAX_JUDGED_ONLY} output field paths such as 'message' or 'letter.body'`
+      );
+  }
+  return Object.freeze({
+    kind: 'llm_judge',
+    ...rest,
+    ...(judgedOnly?.length
+      ? { judgedOnly: Object.freeze([...judgedOnly]) as readonly string[] }
+      : {}),
+    ...(input === false ? { input: false } : {}),
+  });
 }
 /** A declarative weighted average, rendered as controls in the evaluation UI. */
 export function weightedScore<const S extends Record<string, number>>(options: {
@@ -258,17 +322,17 @@ export function normalizeEvaluator<T>(input: EvaluatorInput<T>): Evaluator<T> {
         throw new Error('Custom evaluator requires a callback');
       assertSynchronousTool(input.evaluate, 'evaluator.evaluate');
       return Object.freeze({ kind: 'custom', evaluate: input.evaluate });
-    case 'exact-diff':
+    case 'exact_diff':
       if (typeof input.select !== 'function') throw new Error('exactDiff requires select');
       assertSynchronousTool(input.select, 'exactDiff.select');
       return Object.freeze({
-        kind: 'exact-diff',
+        kind: 'exact_diff',
         select: input.select,
         ...(input.options
           ? { options: freezeEvaluationData(exactOptionsSchema.parse(input.options)) }
           : {}),
       });
-    case 'llm-judge':
+    case 'llm_judge':
       return llmJudge(input);
     default:
       throw new Error('Invalid evaluator');

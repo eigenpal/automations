@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { compileAgent } from './compiler.js';
-import { createAgent, exactDiff, llmJudge, weightedScore } from './index.js';
+import { createAgent, exactDiff, file, llmJudge, weightedScore } from './index.js';
 export function authoringTypeContracts() {
   const base = createAgent({
-    name: 'Typed',
+    title: 'Typed',
     outputSchema: z.object({ total: z.number(), nested: z.object({ name: z.string() }) }),
   });
   const chain = base
@@ -96,6 +96,14 @@ export function authoringTypeContracts() {
       select: () => () => 1,
     })
   );
+  // Dogfood, 3 Dec: the documented judge that passes the run's input on failed with TS2322 (input was unknown).
+  base.defineEvaluator(
+    'source',
+    llmJudge({
+      prompt: 'Score whether the output quotes its source correctly.',
+      select: ({ actual, input }) => ({ total: actual.total, source: input }),
+    })
+  );
   base.defineEvaluator('readonly', ({ actual }) => {
     // @ts-expect-error evaluation callbacks cannot mutate nested agent output
     actual.nested.name = 'changed';
@@ -122,10 +130,8 @@ export function authoringTypeContracts() {
   // @ts-expect-error an unfinished evaluator chain is not compilable
   compileAgent(chain);
   compileAgent(chain.defineEvalPass((scores) => scores.fields === 1));
-  if (chain.config.guards) {
-    // @ts-expect-error nested agent configuration remains immutable during evaluation
-    chain.config.guards.push({ kind: 'maxTurns', value: 1 });
-  }
+  // @ts-expect-error agent configuration remains immutable during evaluation
+  chain.config.maxTurns = 1;
   if (chain.config.workspace) {
     // @ts-expect-error nested configuration is readonly; derive a new definition with withFilesystem instead
     chain.config.workspace.cwd = null;
@@ -136,7 +142,7 @@ export function authoringTypeContracts() {
   }
 
   const rowsAgent = createAgent({
-    name: 'Rows',
+    title: 'Rows',
     outputSchema: z.object({ rows: z.array(z.object({ sku: z.string(), price: z.number() })) }),
   });
   rowsAgent.defineEvaluator(
@@ -165,7 +171,7 @@ export function authoringTypeContracts() {
 
 export function tupleInferenceContract() {
   createAgent({
-    name: 'Tuple output',
+    title: 'Tuple output',
     outputSchema: z.object({ pair: z.tuple([z.string(), z.number()]) }),
   })
     .defineEvaluator('tuple', ({ actual, expected }) => {
@@ -197,8 +203,8 @@ export function tupleInferenceContract() {
 }
 
 export function heterogeneousCompilationContract() {
-  const left = createAgent({ name: 'Left', outputSchema: z.object({ text: z.string() }) });
-  const right = createAgent({ name: 'Right', outputSchema: z.object({ amount: z.number() }) })
+  const left = createAgent({ title: 'Left', outputSchema: z.object({ text: z.string() }) });
+  const right = createAgent({ title: 'Right', outputSchema: z.object({ amount: z.number() }) })
     .defineEvaluator('positive', ({ actual }) => (actual.amount > 0 ? 1 : 0))
     .defineEvalPass(({ positive }) => positive === 1);
   [left, right].map(compileAgent);
@@ -207,4 +213,32 @@ export function heterogeneousCompilationContract() {
   compileAgent({ ...left, outputSchema: 42 });
   // @ts-expect-error an unfinished evaluation chain stays un-compilable in collections
   [left.defineEvaluator('text', ({ actual }) => (actual.text ? 1 : 0)), right].map(compileAgent);
+}
+
+// Dogfood, 3 Dec: a judge's `select` saw `input` as a nullable JsonProjection, so reading a field needed casts.
+export function typedJudgeInputContract() {
+  const claims = createAgent({
+    title: 'Claims',
+    inputSchema: z.object({
+      claim_lines: z.array(z.object({ amount: z.number() })),
+      contract: file(),
+    }),
+    outputSchema: z.object({ total: z.number() }),
+  });
+  claims.defineEvaluator(
+    'lines',
+    llmJudge({
+      prompt: 'Check the lines against the claim',
+      select: ({ actual, input }) => {
+        const amounts: readonly (number | undefined)[] | undefined = input?.claim_lines?.map(
+          (line) => line.amount
+        );
+        // A file input arrives as a reference the judge reads with its text.
+        const contract: string | undefined = input?.contract?.$file;
+        // @ts-expect-error the input is typed from inputSchema, so a misspelled field fails
+        void input?.claim_line;
+        return { amounts: amounts ?? [], contract: contract ?? null, total: actual.total };
+      },
+    })
+  );
 }

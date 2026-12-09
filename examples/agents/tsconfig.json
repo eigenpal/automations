@@ -7,7 +7,7 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": [],
+    "types": ["@eigenpal/automations/files"],
     "lib": ["ES2022"]
   },
   "include": ["**/*.ts"],

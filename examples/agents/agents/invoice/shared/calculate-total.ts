@@ -9,7 +9,7 @@ export const calculateTotal = createTool({
     rate: z.number().nonnegative(),
   }),
   outputSchema: z.strictObject({ tax: z.number(), total: z.number() }),
-  execute: ({ subtotal, rate }) => {
+  execute: ({ input: { subtotal, rate } }) => {
     const tax = Math.round(subtotal * rate * 100) / 100;
     return { tax, total: subtotal + tax };
   },

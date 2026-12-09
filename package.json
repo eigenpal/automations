@@ -1,7 +1,7 @@
 {
   "name": "@eigenpal/automations",
-  "version": "0.25.26",
-  "description": "TypeScript definitions for EigenPal agents.",
+  "version": "1.0.0",
+  "description": "Typed TypeScript authoring for EigenPal workflows and agents.",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -18,7 +18,9 @@
   "engines": {
     "node": ">=22"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/register.js"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -26,14 +28,39 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./helpers": {
+      "types": "./dist/helpers.d.ts",
+      "import": "./dist/helpers.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    },
+    "./vitest": {
+      "types": "./dist/vitest.d.ts",
+      "import": "./dist/vitest.js"
+    },
+    "./register": {
+      "types": "./dist/register.d.ts",
+      "import": "./dist/register.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js"
+    },
     "./compiler": {
       "types": "./dist/compiler.d.ts",
       "import": "./dist/compiler.js"
+    },
+    "./files": {
+      "types": "./files.d.ts"
     }
   },
   "files": [
     "dist",
+    "files.d.ts",
     "README.md",
+    "AUTHORING.md",
     "LICENSE",
     "CHANGELOG.md"
   ],
@@ -41,12 +68,16 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tests.json",
     "test": "bun test src",
-    "verify-pack": "bun scripts/verify-pack.ts"
+    "generate": "bun scripts/gen-registry.ts",
+    "generate:check": "bun scripts/gen-registry.ts --check",
+    "verify-pack": "bun scripts/verify-pack.ts",
+    "perf:types": "node test/perf/gen.mjs 200 && tsc -p test/perf/tsconfig.json --extendedDiagnostics"
   },
   "peerDependencies": {
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "liquidjs": "10.30.1",
     "typescript": "6.0.3",
     "zod": "4.6.7",
     "bun-types": "1.4.4"
