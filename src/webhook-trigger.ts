@@ -47,6 +47,7 @@ export const WEBHOOK_VERIFY_PRESET_NAMES = [
   'shopify',
   'standard_webhooks',
   'svix',
+  'twilio',
 ] as const;
 export const WEBHOOK_CHALLENGE_PRESET_NAMES = ['slack', 'meta', 'microsoft_graph'] as const;
 
@@ -54,7 +55,7 @@ const Hmac = z.strictObject({
   type: z.literal('hmac'),
   algorithm: z.enum(['sha256', 'sha1', 'sha512']).optional(),
   header: Header,
-  format: z.enum(['plain', 'stripe', 'standard_webhooks']).optional(),
+  format: z.enum(['plain', 'stripe', 'standard_webhooks', 'twilio']).optional(),
   prefix: z.string().max(32).optional(),
   scheme: z.string().max(16).optional(),
   encoding: z.enum(['hex', 'base64']).optional(),
