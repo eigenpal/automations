@@ -1,5 +1,11 @@
 # @eigenpal/automations
 
+## 1.0.8
+
+### Minor Changes
+
+- bb542f6: `ai.extract` takes `requiredFields: 'always_answered'`: the model is asked once with the schema as written, so every required field gets a value, and the step never fails on a missing one. The default, `'must_be_found'`, is unchanged.
+
 ## 1.0.0
 
 ### Major Changes
