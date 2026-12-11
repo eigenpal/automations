@@ -1,5 +1,11 @@
 # @eigenpal/automations
 
+## 1.0.9
+
+### Minor Changes
+
+- 84b12b6: `ai.extract` no longer takes `requiredFields`. Extraction has one behaviour: when a document does not contain a required field, the step asks the model once more, and then fails instead of letting the model invent a value. A workflow that still sets `requiredFields` (an upgrade from 0.25 on 1.0.8 wrote `requiredFields: 'always_answered'` on every extraction step) stops building with a message that names the setting; delete that line and build again.
+
 ## 1.0.8
 
 ### Minor Changes
