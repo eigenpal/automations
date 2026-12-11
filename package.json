@@ -1,6 +1,6 @@
 {
   "name": "@eigenpal/automations",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "description": "Typed TypeScript authoring for EigenPal workflows and agents.",
   "type": "module",
   "license": "Apache-2.0",
