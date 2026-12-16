@@ -3,7 +3,6 @@ import checks from '../../../skills/invoice-checks/SKILL.md';
 import { invoiceOutput } from '../shared/invoice-schema.ts';
 
 export default createAgent({
-  title: 'Empty-workspace invoice agent',
   instructions: 'Read invoice.txt and return tax, total and summary using 20% tax.',
   outputSchema: invoiceOutput,
   files: [checks],

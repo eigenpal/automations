@@ -31,7 +31,7 @@ export interface StepCall {
   reads: StepRead[];
   /** The variables the step listed in `env`. The host fills in their references. */
   env: string[];
-  /** Milliseconds, when the step or the workflow sets a timeout. */
+  /** Milliseconds, when the step sets a timeout or the workflow a `stepTimeout`. */
   timeout?: number;
   /**
    * The `defaultModel` of the workflow this step belongs to: the run's workflow, or for a step of a workflow
@@ -213,6 +213,18 @@ export function agentName(agent: unknown): string | undefined {
 }
 const WORKFLOW_ID = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)?$/;
 export const AGENT_NAME = /^[A-Za-z0-9_-]+$/;
+/**
+ * An id the server minted for a workflow (`wf_...`) or an agent (`agent_...`, `awf_...` before 1.1), which
+ * `.invoke` takes where it takes a name. A name is better in code: ids differ between environments. The
+ * grammar is `isWorkflowIdRef` and `isAgentIdRef` of the platform's types.
+ */
+export const isWorkflowId = (ref: string): boolean =>
+  /^wf_(?:[A-Za-z0-9_-]{21}|[0-9a-f]{40})$/.test(ref);
+export const isAgentId = (ref: string): boolean =>
+  /^(?:agent_[A-Za-z0-9]{21}|awf_[A-Za-z0-9_-]{21})$/.test(ref);
+/** A workflow whose code is not part of this project's build: `project/name`, or its id. It runs as a child run. */
+export const isOtherWorkflow = (target: string): boolean =>
+  target.includes('/') || isWorkflowId(target);
 
 // The version a pin of a workflow of another project names, in the platform's grammar
 // (`parseWorkflowVersionSelector`; the parity test holds the two together): live, an exact release, a range
@@ -247,9 +259,9 @@ export function isVersionSelector(version: string): boolean {
   return SELECTOR.test(version);
 }
 export const SAME_PROJECT_PIN =
-  "a workflow of this project always runs this commit's version: the project is built and versioned as a whole. Only a workflow of another project ('other-project/billing@^2') can be pinned";
+  "a workflow of this project always runs this commit's version: the project is built and versioned as a whole. Only a workflow of another project ('other-project/billing@^2') or one named by its id ('wf_...@^2') can be pinned";
 export const SAME_PROJECT_AGENT_PIN =
-  "an agent of this project always runs this commit's version: the project is built and versioned as a whole, and old agents.<name>@ tags are not versions since project releases. Remove the version";
+  "an agent of this project always runs this commit's version: the project is built and versioned as a whole. Remove the version";
 /** `'billing@^2'` to its target and version; a target without `@` has none. */
 export function splitPin(target: string): { target: string; version?: string } {
   const at = target.indexOf('@');
@@ -300,6 +312,7 @@ export function rawJsonSchema<T>(schema: Record<string, unknown>): RawJsonSchema
     throw new TypeError('jsonSchema() takes a JSON Schema object.');
   return Object.freeze({ [RAW_SCHEMA]: schema }) as RawJsonSchema<T>;
 }
+export const jsonSchemaOf = (v: RawJsonSchema): Record<string, unknown> => v[RAW_SCHEMA];
 export const isRawJsonSchema = (v: unknown): v is RawJsonSchema =>
   !!v && typeof v === 'object' && RAW_SCHEMA in v;
 
@@ -681,10 +694,12 @@ export async function execute(
         ? attemptsOf(own)
         : defaultAttempts(
             node.type,
-            frame.head.retry,
-            node.type === 'http.request' && frame.head.retry !== undefined ? method() : undefined
+            frame.head.stepRetry,
+            node.type === 'http.request' && frame.head.stepRetry !== undefined
+              ? method()
+              : undefined
           );
-    const timeout = node.timeout ?? node.custom?.timeout ?? frame.head.timeout;
+    const timeout = node.timeout ?? node.custom?.timeout ?? frame.head.stepTimeout;
     const used = options.attempts?.[path] ?? 0;
     // Attempts the infrastructure interrupted keep their numbers, but the step's retries are not spent on them
     // (#2232: a deploy during a step failed the run). Not for a write the platform sends out that may have
@@ -999,8 +1014,8 @@ export async function execute(
       );
     const used = options.attempts?.[path] ?? 0;
     const tags = select(node.tags, scope, frame, `${path}.tags`);
-    const agent = label.startsWith('agents.');
-    const pin = splitPin(agent ? label.slice('agents.'.length) : label);
+    const agent = node.agent !== undefined;
+    const pin = splitPin(label);
     // A child run (or a test's mock) of a workflow of this project gets the input checked here, as an inline run
     // does: the platform checks it before it starts the child, so a test must not pass what the platform refuses.
     const own =
@@ -1256,7 +1271,7 @@ export async function execute(
 
 /**
  * What an invoke target is: a workflow of this project (its code is here), a workflow named by name, or an agent.
- * `label` is what the run records: the name or `agents.<name>`, with `@<version>` when the call is pinned.
+ * `label` is what the run records: the name, with `@<version>` when the call is pinned.
  */
 function resolveTarget(
   node: InvokeNode,
@@ -1274,7 +1289,7 @@ function resolveTarget(
       );
     return {
       kind: 'agent',
-      label: pinned(`agents.${name}`, node.version),
+      label: pinned(name, node.version),
       ...(node.version !== undefined ? { version: node.version } : {}),
     };
   }
@@ -1304,7 +1319,7 @@ function resolveTarget(
     const version = split.version ?? node.version;
     if (version !== undefined && !isVersionSelector(version))
       throw new StepFailedError(where, notAVersion(version));
-    if (version !== undefined && !split.target.includes('/'))
+    if (version !== undefined && !isOtherWorkflow(split.target))
       throw new StepFailedError(where, `the code picked "${t}", but ${SAME_PROJECT_PIN}.`);
     if (WORKFLOW_ID.test(split.target))
       return {

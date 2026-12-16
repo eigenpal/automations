@@ -8,9 +8,11 @@ import type {
   WeightedPass,
 } from './evaluation.js';
 import type { ResourceDefinition } from './resources.js';
+import type { NormalizedTriggers, TriggerInput, Triggers } from './triggers.js';
+import type { RawJsonSchema } from './workflow/engine.js';
+import type { Retry } from './workflow/nodes.js';
 import type { ProjectFile, ProjectSkill } from './workflow/values.js';
 
-/** Raw JSON Schema preserves complete contracts and platform-specific annotations. */
 export type JsonValue =
   | string
   | number
@@ -19,27 +21,21 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 export type JsonSchema = { [key: string]: JsonValue };
-export type DefinitionSchema = z.ZodType | JsonSchema;
+/** A zod type, or a JSON Schema written by hand: `jsonSchema<T>({ ... })`. */
+export type DefinitionSchema = z.ZodType | RawJsonSchema;
 export type InferSchema<S> = [S] extends [never]
   ? unknown
   : S extends z.ZodType
     ? z.output<S>
-    : unknown;
+    : S extends RawJsonSchema<infer T>
+      ? T
+      : unknown;
 
 /** Shared envelope; future worker definitions can use this without changing agents. */
 export interface AutomationDefinition<K extends string, I, O> {
   readonly kind: K;
   readonly inputSchema?: I;
   readonly outputSchema?: O;
-}
-
-export interface AgentEmailAlias {
-  address: string;
-  /** Omitted leaves platform ownership unchanged; [] explicitly denies all senders. */
-  allowlist?: string[];
-  replyConfig?: { [key: string]: JsonValue };
-  requireSenderAuth?: boolean;
-  enabled?: boolean;
 }
 
 /** Additive sandbox capability. Paths are relative; package versions must be exact. */
@@ -55,10 +51,12 @@ export interface FilesystemOptions {
 }
 
 export interface AgentConfig {
-  /** What people see. The agent's name in the project is its folder's name (`sales/triage/agent.ts` is `triage`). */
-  title: string;
+  /** What the agent is for, in a sentence or two. Studio lists it with the agent. */
   description?: string;
+  /** The provider id, for example 'openai/gpt-6-luna'. */
   model?: string;
+  /** How much the model thinks before it answers, as on an AI step. Left out: the model's own default. */
+  reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /** The instructions as text: `createAgent`'s `instructions` when they are text only (see {@link Instructions}). */
   instructions?: string;
   filesystem?: boolean;
@@ -66,14 +64,22 @@ export interface AgentConfig {
   workspace?: FilesystemOptions;
   /** At most this many model requests, retries included. Platform ceiling: 128. */
   maxTurns?: number;
-  /** Milliseconds of active execution, preparation included, time parked for a person excluded. Ceiling: 20 minutes. */
+  /**
+   * The longest the whole run may take, in milliseconds, as a workflow's `timeout`: `minutes(10)`. Preparation
+   * counts; time in the queue or parked for a person does not. Ceiling: 20 minutes.
+   */
   timeout?: number;
   /** At most this many model credits; one credit is one cent. Ceiling: 10,000. */
   maxCredits?: number;
-  triggers?: {
-    api?: boolean;
-    email?: { enabled?: boolean; aliases?: (string | AgentEmailAlias)[] };
-  };
+  /**
+   * Whether a run that fails is tried again from the start: `'automatic'` (three attempts), `'never'` or
+   * `{ maxAttempts: 1 to 10 }`, as a workflow's `retry`. Not retried: a cancelled run, an input that does not fit,
+   * `timeout`, `maxTurns`, `maxCredits`, or an error marked not retryable. What the agent already did outside, such
+   * as a request its shell sent, is not undone and may happen again. Left out: never.
+   */
+  retry?: Retry;
+  /** false switches the agent off without deleting its folder. Default true. */
+  enabled?: boolean;
 }
 
 /**
@@ -93,9 +99,11 @@ export interface AgentOptions<I = DefinitionSchema, O = DefinitionSchema> extend
    * in all. Left out, the agent's `AGENT.md` is its instructions.
    */
   instructions?: Instructions;
-  /** Zod 4 or raw JSON object schema for run input. Zod infers types; raw schemas infer unknown. No transforms or defaults. */
+  /** How the agent starts. Left out: by a person in Studio and over the API. */
+  triggers?: Triggers<TriggerInput<I>>;
+  /** The run input: a zod object, or `jsonSchema<T>({ ... })`. No transforms or defaults. Use file() for a file. */
   inputSchema?: I;
-  /** Zod 4 or raw JSON object schema for the final answer. Zod infers evaluator/selector arguments; raw schemas infer unknown. */
+  /** The final answer: a zod object, or `jsonSchema<T>({ ... })`. Evaluators and selectors take its type. */
   outputSchema?: O;
   /**
    * What the agent looks up when it needs it: imported files of the project, each seen by its project path
@@ -116,6 +124,7 @@ export interface AgentCore<
   /** Opt into a sandbox without changing schemas, tools, evaluators or the pass rule. Returns a new definition at the same authoring stage; replaces previous filesystem settings. */
   withFilesystem(options?: FilesystemOptions): this;
   readonly config: DeepReadonly<AgentConfig>;
+  readonly triggers: NormalizedTriggers;
   /** The instructions, when they import a file: `compileAgent` joins them into the manifest's `instructions`. */
   readonly instructions?: readonly (string | ProjectFile)[];
   readonly files?: readonly (ProjectFile | ProjectSkill)[];
@@ -178,17 +187,13 @@ export interface CompiledDefinition<K extends string> {
 }
 
 export interface CompiledAgent extends CompiledDefinition<'agent'> {
-  /**
-   * The stored manifest, in the shape stored agent versions have: the title as `name`, the limits as the
-   * `guards` list the worker enforces, and `id`, the agent's name, which the project build sets from the
-   * folder.
-   */
-  manifest: Omit<AgentConfig, 'title' | 'maxTurns' | 'timeout' | 'maxCredits'> & {
-    name: string;
-    schemaVersion: 1;
+  /** What the app stores about the agent as its index. The same names a workflow's manifest has. */
+  manifest: Omit<AgentConfig, 'filesystem' | 'enabled'> & {
+    /** The agent's name: its folder's name. The project build sets it; a definition does not know its folder. */
+    name?: string;
     filesystem: boolean;
-    id?: string;
-    guards?: { kind: 'turns' | 'timeMs' | 'credits'; value: number }[];
+    triggers: NormalizedTriggers;
+    enabled: boolean;
   };
   resources?: Record<string, ResourceDefinition>;
   tools?: Record<string, CompiledTool>;

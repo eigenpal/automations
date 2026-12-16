@@ -1,4 +1,4 @@
-# EigenPal workflow authoring (SDK 1.0.0)
+# Author workflows and agents with the EigenPal SDK
 
 This guide ships in the npm package, so you and your coding assistant read the documentation of the SDK you
 installed. Coming from 0.25? The porting table is in [CHANGELOG.md](CHANGELOG.md).
@@ -45,7 +45,7 @@ export default createWorkflow({
     limit: z.number().default(1000),
   }),
   outputSchema: z.object({ vendor: z.string(), total: z.number(), approved: z.boolean() }),
-  timeout: minutes(5),
+  stepTimeout: minutes(5),
 })
   .step({ id: 'parse', type: 'ai.parse', input: ({ input }) => ({ file: input.file }) })
   .step({
@@ -71,10 +71,17 @@ export default createWorkflow({
 ```
 
 `createWorkflow()` takes `inputSchema` (a zod object, required), and optionally `description`, `outputSchema` (checked
-against `.output()`), `triggers`, `retry`, `timeout`, `model` and `enabled`. These are the words `createAgent()`
-uses. `triggers.email` is `true`, or `{ allowlist: { domains, emails } }` to name who may send. There is no `id`, `version`
-or `triggerMethods`: the folder is the id, and the version is a release of the whole project (`eigenpal release`
-tags the live commit `v1.4.0`, or `<folder>/v1.4.0` for a project in a folder). `.output()` is required.
+against `.output()`), `triggers`, `retry`, `timeout` (the whole run), `stepTimeout` (the default of each step),
+`model` and `enabled`. `createAgent()` uses the same words, except `retry` and `stepTimeout`: an agent has no steps.
+There is no `id`, `name`, `title` or `version`: the folder names the workflow, and the version is a release of the
+whole project (`eigenpal release` tags the live commit `v1.4.0`, or `<folder>/v1.4.0` for a project in a folder).
+`.output()` is required.
+
+Both kinds accept `triggers`. Studio (`manual`) and `api` default to on. Opt in to
+`webhook` with `true` for bearer authentication or an options object. For inbound mail, set
+`email: { aliases: [{ address: 'invoices', allowlist: ['*@acme.com'] }] }`. Use the SDK's
+`emailInputSchema` for the whole message or `email.inputMapping` to select fields and files.
+For examples, see [Triggers](README.md#triggers).
 
 ## The rules
 
@@ -167,10 +174,12 @@ same answer. To see whether a field is stable, run `eigenpal eval <automation>` 
 experiments with `eigenpal experiments compare <experiment> <other-experiment>`: a field that differs
 between them is decided by the model, not by the document.
 
-`timeout` limits each attempt of a step; the workflow's `timeout` is the default for its steps. When neither
-sets one, an AI step (`ai.*`) gets 15 minutes and every other platform step 30 minutes. A step that runs past
+There are two limits. A step's `timeout` limits each attempt of that step, and the workflow's `stepTimeout` is the
+default for steps that set none. The workflow's `timeout` limits the whole run, in milliseconds (`timeout: hours(1)`):
+time in the queue or waiting for a person does not count, and left out there is no limit. When neither the step nor
+`stepTimeout` sets one, an AI step (`ai.*`) gets 15 minutes and every other platform step 30 minutes. A step that runs past
 its limit is stopped and fails with an error that names the step and the limit; raise it with `timeout` on the
-step (`timeout: minutes(30)`) or on `createWorkflow`. A cancelled run stops within a few seconds, also while a
+step (`timeout: minutes(30)`) or with `stepTimeout` on `createWorkflow`. A cancelled run stops within a few seconds, also while a
 step is still running.
 
 ## The chain
@@ -266,15 +275,13 @@ Studio names its fields:
 
 ## Agents
 
-An agent is an `agent.ts` in a folder of its own; the folder names it. `title` is required: it is what people see
-in Studio, the run list and reviews.
+An agent is an `agent.ts` in a folder of its own; the folder names it, in Studio, the API and the run list.
 
 ```ts
 import { createAgent } from '@eigenpal/automations';
 import { z } from 'zod';
 
 export default createAgent({
-  title: 'Vendor message writer',
   description: 'Drafts the message to a vendor about a held invoice.',
   instructions: 'Write a short, polite message that names each reason the invoice is on hold.',
   inputSchema: z.object({ vendor: z.string(), reasons: z.array(z.string()) }),
@@ -283,15 +290,15 @@ export default createAgent({
 ```
 
 `model` is optional: left out, the organization's default model runs; set it to an id that `eigenpal models list`
-shows. The other options (`tools`, `files`, `maxTurns`, `timeout`, `maxCredits`, `triggers`) are in the
-package README. Evaluators chain after `createAgent(...)` as after a workflow's `.output(...)`.
+shows. Schemas are zod, or a JSON Schema in `jsonSchema<T>({ ... })`. The other options (`tools`, `files`,
+`maxTurns`, `timeout`, `maxCredits`, `triggers`, `enabled`) are in the package README. Evaluators chain after `createAgent(...)` as after a workflow's `.output(...)`.
 
 ## Files
 
 `file()` is a file input (`file({ description, source, mimeType })`, `z.array(file())`, `file().optional()`). A file
 is `{ fileId, filename?, mimeType?, size? }`, and any step output with a `fileId` can be passed where a file is
 expected: `file: input.file`, `file: steps.unpacked`, `file: steps.whole.file`, `attachments: [steps.report]`.
-An agent takes files the same way: `createAgent({ title: 'Contract reader', inputSchema: z.object({ contract:
+An agent takes files the same way: `createAgent({ inputSchema: z.object({ contract:
 file(), annexes: z.array(file()) }) })`, and `.invoke({ agent, input })` checks the fields. Agent files are top-level fields or arrays of
 files (at most 20 files, 16 MiB); a file nested deeper fails compilation. Every agent receives the contents of its
 file inputs with its input, a normal agent as well as a filesystem agent, so the model reads the files directly. A

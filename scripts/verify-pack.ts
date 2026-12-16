@@ -52,12 +52,16 @@ try {
 import { z } from 'zod';
 import { createAgent, createTool, exactDiff, llmJudge, weightedScore, type EigenPalConfig, type InferInput } from '@eigenpal/automations';
 import { compileAgent } from '@eigenpal/automations/compiler';
-const agent = createAgent({ title: 'Consumer', inputSchema: z.object({ text: z.string() }) });
+const agent = createAgent({ inputSchema: z.object({ text: z.string() }) });
 const input: InferInput<typeof agent> = { text: 'hello' };
 const config = {} satisfies EigenPalConfig;
 void config;
 // @ts-expect-error the folder names an agent: createAgent takes no id
-createAgent({id:'consumer',title:'Consumer'});
+createAgent({id:'consumer'});
+// @ts-expect-error the folder is the only name: createAgent takes no title
+createAgent({title:'Consumer'});
+// @ts-expect-error a JSON Schema is written in jsonSchema(), never as a bare object
+createAgent({inputSchema:{type:'object'}});
 // @ts-expect-error published declarations must preserve required input fields
 const invalid: InferInput<typeof agent> = {};
 compileAgent(agent);
@@ -68,21 +72,21 @@ const tool=createTool({description:'Total',inputSchema:z.object({subtotal:z.numb
 void tool.execute({input:{subtotal:'100'}});
 // @ts-expect-error tools preserve their output shape
 const wrong:string=tool.execute({input:{subtotal:100}}).total;
-createAgent({title:'Typed',instructions:'Compute totals',maxTurns:5,timeout:10000,maxCredits:20,tools:{total:tool}}).withFilesystem({cwd:'agents/invoice',files:{'tax.txt':'0.2'},packages:{python:{numpy:'2.3.3'}}});
+createAgent({instructions:'Compute totals',maxTurns:5,timeout:10000,maxCredits:20,tools:{total:tool}}).withFilesystem({cwd:'agents/invoice',files:{'tax.txt':'0.2'},packages:{python:{numpy:'2.3.3'}}});
 const variant=agent.withFilesystem({cwd:null,files:{'invoice.txt':'100'}});
 const variantInput:InferInput<typeof variant>={text:'kept'};
 // @ts-expect-error fluent variants retain the required input contract
 const invalidVariant:InferInput<typeof variant>={};
 // @ts-expect-error filesystem is a method, not a duplicate createAgent option
-createAgent({title:'Old spelling',filesystem:true});
+createAgent({filesystem:true});
 void variantInput;void invalidVariant;
 void wrong;
-const evaluated=createAgent({title:'Evaluated',outputSchema:z.object({total:z.number(),summary:z.string()})}).withFilesystem({cwd:null})
+const evaluated=createAgent({outputSchema:z.object({total:z.number(),summary:z.string()})}).withFilesystem({cwd:null})
 .defineEvaluator('fields',exactDiff({select:o=>({total:o.total})}))
 .defineEvaluator('judge',llmJudge({prompt:'Check the summary facts.',select:({actual,expected})=>({actual:actual.summary,expected:expected?.summary})}));
 compileAgent(evaluated.defineEvalPass(weightedScore({weights:{fields:2,judge:1},threshold:.8})));
 // @ts-expect-error known output field names are enforced through llmJudge
-createAgent({title:'Bad',outputSchema:z.object({total:z.number()})}).defineEvaluator('judge',llmJudge({prompt:'Check the summary facts.',select:({actual})=>actual.typo}));
+createAgent({outputSchema:z.object({total:z.number()})}).defineEvaluator('judge',llmJudge({prompt:'Check the summary facts.',select:({actual})=>actual.typo}));
 // @ts-expect-error score names are exact
  evaluated.defineEvalPass(weightedScore({weights:{typo:1},threshold:.8}));
 const completed=evaluated.defineEvalPass(scores=>scores.fields===1).withFilesystem({cwd:null});
@@ -91,7 +95,15 @@ compileAgent(completed);
 completed.defineEvaluator('extra',()=>1);
 // @ts-expect-error filesystem composition must not reopen pass registration
 completed.defineEvalPass(()=>true);
-import { createStep, createWorkflow, days, file } from '@eigenpal/automations';
+import { createStep, createWorkflow, days, emailInputSchema, file, type EmailInput, type EmailInputMapping } from '@eigenpal/automations';
+const aliases = [{address:'intake',allowlist:['*@example.com']}];
+const mail = createAgent({inputSchema:emailInputSchema,triggers:{email:{aliases}}});
+const readSubject = (input:InferInput<typeof mail>):EmailInput['email']['subject'] => input.email.subject;
+const invoiceInput = z.object({invoice:file(),subject:z.string()});
+const inputMapping = {invoice:'/attachments/0',subject:{pointer:'/email/subject',default:'(no subject)'}} satisfies EmailInputMapping<z.infer<typeof invoiceInput>>;
+createWorkflow({inputSchema:invoiceInput,triggers:{email:{aliases,inputMapping}}}).output(({input})=>input.invoice.fileId);
+// @ts-expect-error a metadata entry is not a file
+createAgent({inputSchema:z.object({invoice:file()}),triggers:{email:{aliases,inputMapping:{invoice:'/email/attachments/0'}}}});
 import { chunkText } from '@eigenpal/automations/helpers';
 import { mockServices, runWorkflow } from '@eigenpal/automations/testing';
 const Invoice = z.object({ vendor: z.string(), total: z.number() });
@@ -137,13 +149,13 @@ void runWorkflow(flow, { input: { file: { fileId: 'f1' } }, services: mockServic
     import { createAgent,createTool } from '@eigenpal/automations';
     import {z} from 'zod';
     import { compileAgent } from '@eigenpal/automations/compiler';
-    const compiled = compileAgent(createAgent({ title: 'Consumer' }));
-    assert.deepEqual(compiled.manifest, { schemaVersion: 1, name: 'Consumer', filesystem: false });
+    const compiled = compileAgent(createAgent({}));
+    assert.deepEqual(compiled.manifest, { filesystem: false, triggers: { manual: true, api: true }, enabled: true });
     assert.equal('maxCostUsd' in sdk,false);
     for (const gone of ['EigenPal','defineEvalSuite','dataset','maxTurns','maxTimeMs','maxCredits','StepFailed'])
       assert.equal(gone in sdk,false,gone);
     assert.equal(typeof sdk.StepFailedError,'function');
-    const reviewed=createAgent({title:'Reviewed',outputSchema:z.object({total:z.number()})})
+    const reviewed=createAgent({outputSchema:z.object({total:z.number()})})
       .defineEvaluator('valid',({actual})=>Number(actual.total>=0))
       .defineEvalPass(({valid})=>valid===1);
     const filesystem=reviewed.withFilesystem({cwd:null});
@@ -152,14 +164,16 @@ void runWorkflow(flow, { input: { file: { fileId: 'f1' } }, services: mockServic
     assert.deepEqual(compileAgent(filesystem).evaluation,compileAgent(reviewed).evaluation);
     assert.equal('defineEvaluator' in filesystem,false);
     assert.equal('defineEvalPass' in filesystem,false);
-    const typed=compileAgent(createAgent({title:'Typed',maxCredits:20,tools:{total:createTool({description:'Total',inputSchema:z.object({subtotal:z.number()}),outputSchema:z.object({total:z.number()}),execute:({ input: {subtotal} })=>({total:subtotal*1.2})})}}));
+    const typed=compileAgent(createAgent({maxCredits:20,tools:{total:createTool({description:'Total',inputSchema:z.object({subtotal:z.number()}),outputSchema:z.object({total:z.number()}),execute:({ input: {subtotal} })=>({total:subtotal*1.2})})}}));
     assert.equal(typed.tools.total.outputSchema.properties.total.type,'number');
-    assert.deepEqual(typed.manifest.guards,[{kind:'credits',value:20}]);
-    const unconstrained = compileAgent(createAgent({title:'Unconstrained',inputSchema:{},outputSchema:{}}));
+    assert.equal(typed.manifest.maxCredits,20);
+    const unconstrained = compileAgent(createAgent({inputSchema:sdk.jsonSchema({}),outputSchema:sdk.jsonSchema({})}));
     assert.deepEqual(unconstrained.inputSchema,{});
     assert.deepEqual(unconstrained.outputSchema,{});
     await assert.rejects(import('@eigenpal/automations/migration'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
     const { createWorkflow, file } = sdk;
+    const inbound = createWorkflow({inputSchema: sdk.emailInputSchema, triggers: {email:{aliases:[{address:'Intake@agent.eigenpal.com',allowlist:['*@example.com']}]}}}).output(({input})=>input.email.from);
+    assert.equal(inbound.describe().triggers.email.aliases[0].address, 'intake');
     const { mockServices, runWorkflow } = await import('@eigenpal/automations/testing');
     const { chunkText } = await import('@eigenpal/automations/helpers');
     const { STEP_REGISTRY, describeProject } = await import('@eigenpal/automations/runtime');
@@ -172,7 +186,7 @@ void runWorkflow(flow, { input: { file: { fileId: 'f1' } }, services: mockServic
     const result = await runWorkflow(flow, { input: { file: { fileId: 'f1' }, text: 'hello' }, services: mockServices({ 'ai.classify': () => ({ label: 'b', confidence: 'high', reason: '' }) }) });
     assert.deepEqual(result, { state: 'succeeded', output: { label: 'b', chunks: 1 } });
     const described = describeProject({ demo: flow }).demo;
-    assert.equal(described.schemaVersion, 1);
+    assert.equal('schemaVersion' in described, false);
     assert.equal(described.outline.length, 2);
     const runtime = await import('@eigenpal/automations/runtime');
     assert.equal('FORMER_NAMES' in runtime, false);

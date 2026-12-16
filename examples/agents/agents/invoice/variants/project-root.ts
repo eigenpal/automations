@@ -2,7 +2,6 @@ import { createAgent } from '@eigenpal/automations';
 import { invoiceOutput } from '../shared/invoice-schema.ts';
 
 export default createAgent({
-  title: 'Project-root invoice agent',
   instructions: 'Read agents/invoice/invoice.txt and return tax, total and summary using 20% tax.',
   outputSchema: invoiceOutput,
 }).withFilesystem({

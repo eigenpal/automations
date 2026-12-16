@@ -7,18 +7,13 @@
 import { z } from 'zod';
 import type { AutomationDefinition, EvaluatorName } from '../definition.js';
 import type { EvaluatorInput, WeightedPass } from '../evaluation.js';
-import {
-  formatWebhookIssues,
-  WebhookOptionsSchema,
-  type WebhookTriggerOptions,
-} from '../webhook-trigger.js';
+import type { TriggerInput, Triggers } from '../triggers.js';
 import { checkHead, start, stepType, type Manifest } from './core.js';
 import { rawJsonSchema, type RawJsonSchema, type RunOptions, type RunResult } from './engine.js';
-import { DefinitionError } from './errors.js';
 import type { Retry } from './nodes.js';
 import type { StepOutputs } from './outputs.js';
 import type { StepInputs } from './registry.generated.js';
-import type { EnvRef, FileRef } from './values.js';
+import type { EnvRef, FileRef, SchemaLike, SchemaType } from './values.js';
 
 export type { Retry } from './nodes.js';
 
@@ -244,9 +239,9 @@ type SameProjectAgentPin =
 /** What TypeScript shows on `version` where none is allowed (the string is never a real version). */
 type NoVersion =
   "A workflow or agent of this project always runs this commit's version: remove version. Only a workflow of another project ('other-project/billing') can be pinned.";
-/** A pin written in the target of a workflow of this project ('billing@^2') is a mistake. */
+/** A pin written in the target of a workflow of this project ('billing@^2') is a mistake; an id ('wf_...@^2') names any project's. */
 type PinCheck<T> = T extends `${infer N}@${string}`
-  ? N extends `${string}/${string}`
+  ? N extends `${string}/${string}` | `wf_${string}`
     ? unknown
     : SameProjectPin
   : unknown;
@@ -323,7 +318,7 @@ type PinnedOptions<I, S, W> = {
  * workflow of this project takes none: the project is built and versioned as a whole, so it always runs this
  * commit's code.
  */
-type VersionOption<T, V> = T extends `${string}/${string}`
+type VersionOption<T, V> = T extends `${string}/${string}` | `wf_${string}`
   ? T extends `${string}@${string}`
     ? { version?: never }
     : { version?: V }
@@ -332,7 +327,7 @@ type VersionOption<T, V> = T extends `${string}/${string}`
 type AnotherProjectInline =
   "A workflow of another project is not part of this run's code: pin a release ('other-project/billing@^2') or add mode: 'child'.";
 /** A workflow of another project, unpinned, has to say `mode: 'child'`. */
-type UnpinnedOptions<T, M> = T extends `${string}/${string}`
+type UnpinnedOptions<T, M> = T extends `${string}/${string}` | `wf_${string}`
   ? Omit<InlineOptions<M>, 'mode'> & { mode: AnotherProjectInline }
   : InlineOptions<M>;
 type InlineOptions<M> = {
@@ -672,37 +667,36 @@ export interface WorkflowEvaluators<I, O, P, A, S extends Record<string, number>
 }
 
 // ------------------------------------------------------------------ triggers
-type Scalar = string | number | boolean | null;
-/** Today's webhook options, with `inputMapping` checked against the workflow input. */
-export type WebhookTrigger<I> = Omit<WebhookTriggerOptions, 'inputMapping'> & {
-  /** Workflow input fields mapped to JSON pointers in the payload. Without it, the payload is the input. */
-  inputMapping?: { [K in keyof I]?: string | { pointer: string; default?: Scalar } };
-};
-export interface Triggers<I> {
-  /** Runs started by a person in the dashboard. On unless set to false. */
-  manual?: boolean;
-  /** `POST /v1/run` and `eigenpal run`. On unless set to false. */
-  api?: boolean;
-  /** Start a run from an inbound email, optionally only from some senders. */
-  email?: boolean | { allowlist: { domains?: string[]; emails?: string[] } };
-  /** `true` is short for `{ auth: ['bearer'] }`. */
-  webhook?: boolean | WebhookTrigger<I>;
-}
-export interface WorkflowOptions<S extends z.ZodObject, Out extends z.ZodType> {
+export interface WorkflowOptions<S extends SchemaLike, Out extends SchemaLike> {
   /**
    * What the workflow is for and when it runs, in a sentence or two. Studio lists it with the workflow; give the
    * input and output fields `.describe('...')` too, so the run form and the API reference explain them.
    */
   description?: string;
-  /** The workflow input: a zod object. Use file() for a file. */
+  /** The workflow input: a zod object, or `jsonSchema<T>({ ... })`. Use file() for a file. */
   inputSchema: S;
-  /** The declared output; `.output()` is checked against it. */
+  /** The declared output, a zod type or `jsonSchema<T>({ ... })`; `.output()` is checked against it. */
   outputSchema?: Out;
-  triggers?: Triggers<z.infer<S>>;
-  /** The default for every step that declares none. */
+  /** How the workflow starts. Left out: by a person in Studio and over the API. */
+  triggers?: Triggers<TriggerInput<S>>;
+  /**
+   * Whether a run that fails is tried again, as an agent's `retry`: `'automatic'` (three attempts), `'never'`
+   * or `{ maxAttempts: 1 to 10 }`. A retry reuses the outputs of the steps that finished. Not retried: a
+   * cancelled run, an input that does not fit, a `fail` step, a `timeout`, or an error marked not retryable.
+   * Left out: never. For the retries of each step, use `stepRetry`.
+   */
   retry?: Retry;
-  /** The default step timeout, in milliseconds. */
+  /** The default `retry` of every step that declares none, for a step type that is safe to replay. */
+  stepRetry?: Retry;
+  /**
+   * The longest the whole run may take, in milliseconds, as an agent's `timeout`: `hours(1)`. Time in the queue or
+   * parked for a person does not count. Left out: no limit. For the limit of each step, use `stepTimeout`.
+   * Invoked inline, the workflow runs inside its caller's run and only the caller's `timeout` counts: invoke it
+   * with `mode: 'child'` to apply its own.
+   */
   timeout?: number;
+  /** The timeout of every step that declares none, in milliseconds. */
+  stepTimeout?: number;
   /** The provider id for ai steps that pick none, for example 'openai/gpt-6-luna'. */
   model?: string;
   /** false switches the workflow off without deleting its folder. Default true. */
@@ -714,23 +708,10 @@ export interface WorkflowOptions<S extends z.ZodObject, Out extends z.ZodType> {
  * with this. The folder's name is the workflow's name (`invoices/extract-invoice/workflow.ts` is
  * `extract-invoice`); there is no name option.
  */
-export function createWorkflow<S extends z.ZodObject, Out extends z.ZodType = z.ZodUnknown>(
+export function createWorkflow<S extends SchemaLike, Out extends SchemaLike = z.ZodUnknown>(
   o: WorkflowOptions<S, Out>
-): Flow<z.infer<S>, {}, {}, z.infer<Out>, {}, undefined> {
+): Flow<SchemaType<S>, {}, {}, SchemaType<Out>, {}, undefined> {
   const head = checkHead(o as never);
-  // Triggers are checked when the file is loaded, with today's webhook schema.
-  const hook = o.triggers?.webhook;
-  if (hook && typeof hook === 'object') {
-    const parsed = WebhookOptionsSchema.safeParse(hook);
-    if (!parsed.success)
-      throw new DefinitionError(formatWebhookIssues(parsed.error, 'triggers.webhook'));
-    const fields = Object.keys(o.inputSchema.shape);
-    for (const k of Object.keys(hook.inputMapping ?? {}))
-      if (!fields.includes(k))
-        throw new DefinitionError(
-          `triggers.webhook.inputMapping.${k}: the workflow input has no field "${k}".`
-        );
-  }
   return start(head) as never;
 }
 

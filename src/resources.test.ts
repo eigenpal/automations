@@ -35,16 +35,16 @@ const check = projectFile(
 
 test("an agent's instructions join texts and text files in the order written, each file under its path", () => {
   const compiled = compileAgent(
-    createAgent({ title: 'Invoice', instructions: [style, 'You review invoices.', tone] })
+    createAgent({ instructions: [style, 'You review invoices.', tone] })
   );
   expect(compiled.manifest.instructions).toBe(
     '### rules/style.md\n\nNever invent amounts.\n\nYou review invoices.\n\n### rules/tone.txt\n\nWrite plainly.'
   );
   // Text only stays text, unlabeled; one file on its own is the file's text under its path.
-  expect(
-    compileAgent(createAgent({ title: 'x', instructions: 'Be brief.' })).manifest
-  ).toMatchObject({ instructions: 'Be brief.' });
-  expect(compileAgent(createAgent({ title: 'x', instructions: style })).manifest.instructions).toBe(
+  expect(compileAgent(createAgent({ instructions: 'Be brief.' })).manifest).toMatchObject({
+    instructions: 'Be brief.',
+  });
+  expect(compileAgent(createAgent({ instructions: style })).manifest.instructions).toBe(
     '### rules/style.md\n\nNever invent amounts.'
   );
   // Instructions compile into the manifest, never into a resource.
@@ -52,16 +52,14 @@ test("an agent's instructions join texts and text files in the order written, ea
 });
 
 test('instructions take text files only, and at most 200,000 characters', () => {
-  expect(() => createAgent({ title: 'x', instructions: [scan] })).toThrow(
+  expect(() => createAgent({ instructions: [scan] })).toThrow(
     AGENT_FILE_MESSAGES.instructionsNotText
   );
-  expect(() => createAgent({ title: 'x', instructions: [] })).toThrow();
+  expect(() => createAgent({ instructions: [] })).toThrow();
   // @ts-expect-error a skill is not instructions
-  expect(() => createAgent({ title: 'x', instructions: check })).toThrow(
-    AGENT_FILE_MESSAGES.instructionsSkill
-  );
+  expect(() => createAgent({ instructions: check })).toThrow(AGENT_FILE_MESSAGES.instructionsSkill);
   // @ts-expect-error a skill is not instructions
-  expect(() => createAgent({ title: 'x', instructions: ['Check.', check] })).toThrow(
+  expect(() => createAgent({ instructions: ['Check.', check] })).toThrow(
     AGENT_FILE_MESSAGES.instructionsSkill
   );
   const huge = projectFile(
@@ -69,14 +67,14 @@ test('instructions take text files only, and at most 200,000 characters', () => 
     { 'huge.md': 'x'.repeat(199_990) }
   ) as { kind: 'file'; path: string };
   expect(() =>
-    compileAgent(createAgent({ title: 'x', instructions: ['Eleven words of text.', huge] }))
+    compileAgent(createAgent({ instructions: ['Eleven words of text.', huge] }))
   ).toThrow(AGENT_FILE_MESSAGES.instructionsTooLong);
-  expect(() => createAgent({ title: 'x', instructions: 'x'.repeat(200_001) })).toThrow();
+  expect(() => createAgent({ instructions: 'x'.repeat(200_001) })).toThrow();
 });
 
 test("an agent's files: documents by project path, Word and Excel fillable, skills with their folder", () => {
   const compiled = compileAgent(
-    createAgent({ title: 'Invoice', files: [rates, scan, offer, check] }).withFilesystem({
+    createAgent({ files: [rates, scan, offer, check] }).withFilesystem({
       cwd: null,
     })
   );
@@ -112,39 +110,35 @@ test("an agent's files: documents by project path, Word and Excel fillable, skil
 });
 
 test('a skill needs the agent filesystem, said clearly', () => {
-  expect(() => compileAgent(createAgent({ title: 'No sandbox', files: [check] }))).toThrow(
+  expect(() => compileAgent(createAgent({ files: [check] }))).toThrow(
     AGENT_FILE_MESSAGES.skillNeedsFilesystem
   );
 });
 
 test('the wrong file, a duplicate or too many files fail clearly', () => {
-  expect(() => createAgent({ title: 'x', files: [{ kind: 'file', path: 'a.ts' }] })).toThrow(
+  expect(() => createAgent({ files: [{ kind: 'file', path: 'a.ts' }] })).toThrow(
     AGENT_FILE_MESSAGES.filesType
   );
-  expect(() => createAgent({ title: 'x', files: [rates, rates] })).toThrow(
-    AGENT_FILE_MESSAGES.filesTwice
-  );
+  expect(() => createAgent({ files: [rates, rates] })).toThrow(AGENT_FILE_MESSAGES.filesTwice);
   // agent.ts and AGENT.md count toward the 128 source files: files take 126.
   const file = (n: number, ext = 'md') => ({
     kind: 'file' as const,
     path: `policies/doc-${n}.${ext}`,
   });
-  expect(
-    createAgent({ title: 'x', files: Array.from({ length: 126 }, (_, n) => file(n)) }).files
-  ).toHaveLength(126);
-  expect(() =>
-    createAgent({ title: 'x', files: Array.from({ length: 127 }, (_, n) => file(n)) })
-  ).toThrow(AGENT_FILE_MESSAGES.filesTooMany);
+  expect(createAgent({ files: Array.from({ length: 126 }, (_, n) => file(n)) }).files).toHaveLength(
+    126
+  );
+  expect(() => createAgent({ files: Array.from({ length: 127 }, (_, n) => file(n)) })).toThrow(
+    AGENT_FILE_MESSAGES.filesTooMany
+  );
   // Each Word or Excel file and each skill is a resource of its own: 31 of them, beside the documents.
   expect(
     createAgent({
-      title: 'x',
       files: [...Array.from({ length: 31 }, (_, n) => file(n, 'docx')), rates],
     }).files
   ).toHaveLength(32);
   expect(() =>
     createAgent({
-      title: 'x',
       files: [...Array.from({ length: 30 }, (_, n) => file(n, 'xlsx')), check, offer],
     })
   ).toThrow(AGENT_FILE_MESSAGES.filesTooManyResources);
@@ -152,7 +146,6 @@ test('the wrong file, a duplicate or too many files fail clearly', () => {
 
 test('a file the compiler did not capture is refused, not read from disk', () => {
   const agent = createAgent({
-    title: 'Uncaptured',
     files: [{ kind: 'file', path: 'policies/other.md' }],
   });
   expect(() => compileAgent(agent)).toThrow('Run eigenpal check');
@@ -167,7 +160,7 @@ test('templates and skills named alike get distinct resource ids', () => {
     { kind: 'file', path: 'b/offer.xlsx' },
     { 'offer.xlsx': { encoding: 'base64', content: 'UEsDBA==' } }
   ) as { kind: 'file'; path: string };
-  const compiled = compileAgent(createAgent({ title: 'x', files: [a, b] }));
+  const compiled = compileAgent(createAgent({ files: [a, b] }));
   expect(compiled.resources?.offer?.name).toBe('a/offer.docx');
   expect(compiled.resources?.['offer-2']?.name).toBe('b/offer.xlsx');
 });

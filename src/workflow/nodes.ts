@@ -3,10 +3,12 @@
  * nothing is compiled or serialised. Untyped on purpose: `types.ts` is the typed front end.
  */
 import type { z } from 'zod';
+import type { NormalizedTriggers } from '../triggers.js';
+import type { RawJsonSchema } from './engine.js';
 
 export type Fn = (...args: never[]) => unknown;
 
-/** How often a step may be tried. Left out: once, or the workflow's `retry` for a step type that is safe to replay. */
+/** How often a step, or a whole run, may be tried. Left out on a step: once, or the workflow's `stepRetry` for a step type that is safe to replay. */
 export type Retry = 'automatic' | 'never' | { readonly maxAttempts: number };
 
 export interface Body {
@@ -92,11 +94,21 @@ export type Node = StepNode | BranchNode | ForEachNode | ParallelNode | InvokeNo
 /** The options of `createWorkflow({...})` the engine needs. */
 export interface Head {
   description?: string;
+  /** What parses the input: the zod object, or the zod type a hand-written JSON Schema makes. */
   inputSchema: z.ZodType;
   outputSchema?: z.ZodType;
-  triggers?: unknown;
+  /** The input and output as written, when a hand-written JSON Schema: the manifest holds it as it is. */
+  rawInput?: RawJsonSchema;
+  rawOutput?: RawJsonSchema;
+  triggers: NormalizedTriggers;
+  /** Whether a whole run that fails is tried again; the host enforces it. */
   retry?: Retry;
+  /** The default of every step that declares no `retry`, for a step type that is safe to replay. */
+  stepRetry?: Retry;
+  /** The whole run's limit; the host enforces it. */
   timeout?: number;
+  /** The default of every step that declares no timeout. */
+  stepTimeout?: number;
   model?: string;
   enabled?: boolean;
 }

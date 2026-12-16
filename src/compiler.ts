@@ -3,15 +3,9 @@
  * for authors, and not covered by semver.
  */
 import { z } from 'zod';
-import { assertSynchronousTool, limitGuards } from './capabilities.js';
+import { assertSynchronousTool } from './capabilities.js';
 import { agentConfigSchema } from './config.js';
-import type {
-  AgentConfig,
-  AgentCore,
-  CompiledAgent,
-  DefinitionSchema,
-  JsonSchema,
-} from './definition.js';
+import type { AgentCore, CompiledAgent, DefinitionSchema, JsonSchema } from './definition.js';
 import { compileEvaluation } from './evaluation-chain.js';
 import type { AgentEvaluation } from './evaluation.js';
 import { copyJsonSchema } from './json-schema.js';
@@ -25,6 +19,7 @@ import {
   type ResourceDefinition,
   type ResourceFile,
 } from './resources.js';
+import { isRawJsonSchema, jsonSchemaOf } from './workflow/engine.js';
 import { isFileJsonSchema, isFileSchema } from './workflow/types.js';
 
 const portableChecks = new Set([
@@ -54,6 +49,10 @@ function inlineRootRef(json: Record<string, unknown>): Record<string, unknown> {
 
 export function compileSchema(schema: DefinitionSchema, field: string): JsonSchema {
   try {
+    if (!(schema instanceof z.ZodType) && !isRawJsonSchema(schema))
+      throw new Error(
+        'Use a zod object (z.object({ ... })), or wrap a JSON Schema written by hand: jsonSchema({ ... })'
+      );
     const json =
       schema instanceof z.ZodType
         ? inlineRootRef(
@@ -78,7 +77,7 @@ export function compileSchema(schema: DefinitionSchema, field: string): JsonSche
               },
             }) as Record<string, unknown>
           )
-        : schema;
+        : jsonSchemaOf(schema);
     const parsed = copyJsonSchema(json);
     if (Object.keys(parsed).length !== 0 && parsed.type !== 'object')
       throw new Error('Root schema type must be object');
@@ -120,12 +119,6 @@ function compileInputSchema(schema: DefinitionSchema): JsonSchema {
   const compiled = compileSchema(schema, 'inputSchema');
   assertTopLevelFiles(compiled, 'inputSchema');
   return compiled;
-}
-
-/** The config in the stored manifest's shape: `title` as `name`, the limits as `guards`. */
-function storedManifest(config: AgentConfig) {
-  const { title, ...rest } = limitGuards(config);
-  return { name: title, ...rest };
 }
 
 // The compiler inspects callback descriptors but never invokes callbacks. Erasing
@@ -199,6 +192,7 @@ export function compileAgent(definition: CompilableAgent): CompiledAgent {
   );
   if (Object.keys(tools).length > 16) throw new Error('At most 16 tools are supported');
   Object.assign(tools, resourceTools(resources));
+  const { title: _removed, ...config } = agentConfigSchema.parse(definition.config);
   const compiledEvaluation = definition.evaluation
     ? compileEvaluation(definition.evaluation)
     : undefined;
@@ -209,10 +203,11 @@ export function compileAgent(definition: CompilableAgent): CompiledAgent {
     schemaVersion: 1,
     kind: 'agent',
     manifest: {
-      schemaVersion: 1,
-      ...storedManifest(agentConfigSchema.parse(definition.config)),
+      ...config,
       ...(instructions === undefined ? {} : { instructions }),
       filesystem: definition.config.filesystem ?? false,
+      triggers: definition.triggers,
+      enabled: definition.config.enabled ?? true,
     },
     ...(definition.inputSchema === undefined
       ? {}

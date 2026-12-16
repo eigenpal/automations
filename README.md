@@ -104,7 +104,6 @@ import { createAgent, createTool } from '@eigenpal/automations';
 import { z } from 'zod';
 
 const invoiceReviewer = createAgent({
-  title: 'Invoice reviewer',
   instructions: 'Call calculateTotal with the supplied subtotal. Return its result.',
   inputSchema: z.object({ subtotal: z.number().nonnegative() }),
   outputSchema: z.strictObject({ total: z.number() }),
@@ -125,20 +124,20 @@ export default invoiceReviewer;
 ```
 
 This runs without a filesystem sandbox. Tools and schemas are inferred from Zod;
-`{ subtotal: 100 }` can produce `{ total: 120 }`. The repository folder determines
-agent's name; the `title` can change without changing it.
+`{ subtotal: 100 }` can produce `{ total: 120 }`. The folder names the
+agent, as it names a workflow: there is no `id`, `name` or `title` option.
 
-`createAgent` properties:
+`createAgent` takes one object, and every property of it is optional:
 
-- `title`: required, what people see. The agent's name is its folder's name; there is no `id` or `name` option.
-- `description`: optional description for discovery.
+- `description`: one sentence people read in Studio.
 - `model`: optional model id, for example `'openai/gpt-6-luna'`; omitted, the organization's default model runs.
 - `instructions`: optional; what the model always reads: text, an imported text file (`.md`, `.txt`, `.csv`), or a list of both, joined in the order written, up to 200,000 characters. If omitted, use the exact package-local `AGENT.md` from the pinned Git commit. Inline instructions override that file; to add to it, import it (`instructions: [agentMd, style]`). Execution requires nonblank resolved instructions in either mode.
-- `inputSchema`: optional object schema for run input. Prefer Zod 4. Raw JSON Schema remains accepted for existing contracts. File inputs use `file()` or `z.array(file())` as top-level fields (at most 20 files, 16 MiB); a file nested deeper fails compilation. Every agent, normal or filesystem, receives the contents of its file inputs with its input, so the model reads them directly; a filesystem agent also finds them under `/workspace/input/`.
+- `inputSchema`: optional object schema for run input: Zod 4, or a JSON Schema in `jsonSchema<T>({ ... })`. File inputs use `file()` or `z.array(file())` as top-level fields (at most 20 files, 16 MiB); a file nested deeper fails compilation. Every agent, normal or filesystem, receives the contents of its file inputs with its input, so the model reads them directly; a filesystem agent also finds them under `/workspace/input/`.
 - `outputSchema`: optional object schema for the validated final answer. Prefer `z.strictObject` to reject unexpected fields.
 - `tools`: optional map of names to `createTool(...)` definitions. Names become model-facing tool names. At most 16; built-in names such as `read`, `write`, `bash` and `finish` are reserved.
-- `maxTurns`, `timeout`, `maxCredits`: optional positive limits, the same keys `.invoke` and workflows use. `maxTurns` bounds model requests, including retries; `timeout` bounds active execution time in milliseconds, including preparation but excluding time parked for human review (sandbox compute is billed separately); `maxCredits` bounds model credits only. One credit is one cent. Limits continue across human-review resumes. Platform ceilings remain 128 turns, 20 active minutes and 10,000 model credits, with any tighter deployment settings still applying. Credit checks use actual usage, without reservations or estimates. A request may cross `maxCredits`; the next model request stops. Account balances similarly allow work while positive, charge actual usage even if it overdraws, and stop subsequent paid work once exhausted. Pay-as-you-go settings still apply.
-- `triggers`: optional `{ api, email: { enabled, aliases } }`. API defaults to enabled; absent email is disabled. Aliases may be addresses or objects with `address`, `allowlist`, `replyConfig`, `requireSenderAuth` and `enabled`. An omitted allowlist preserves platform ownership; `[]` denies all senders. Existing email routing rules continue to apply.
+- `maxTurns`, `timeout`, `maxCredits`: optional positive limits. `maxTurns` bounds model requests, including retries; `timeout` is the longest the whole run may take, in milliseconds, as on a workflow: preparation counts, time in the queue or parked for a person does not (sandbox compute is billed separately); `maxCredits` bounds model credits only. One credit is one cent. Limits continue across human-review resumes. Platform ceilings remain 128 turns, 20 active minutes and 10,000 model credits, with any tighter deployment settings still applying. Credit checks use actual usage, without reservations or estimates. A request may cross `maxCredits`; the next model request stops. Account balances similarly allow work while positive, charge actual usage even if it overdraws, and stop subsequent paid work once exhausted. Pay-as-you-go settings still apply.
+- `triggers`: how runs start, see [Triggers](#triggers). Left out: by a person in Studio and over the API.
+- `enabled`: `false` switches the agent off without deleting its folder.
 - `files`: optional list of imported files the agent looks up when it needs them: documents (text, PDF, Word, Excel) and skills (`SKILL.md`, which need `.withFilesystem()`), up to 126 (of them at most 31 Word, Excel and skill files; `agent.ts` and `AGENT.md` count toward the 128 source files): `files: [policy, checks]`. See Files below. Evaluators are registered through the chain, never a `createAgent` property.
 
 `createTool` properties:
@@ -151,6 +150,121 @@ agent's name; the `title` can change without changing it.
 Zod schemas must be representable as JSON Schema. Transforms, coercion, defaults,
 custom refinements and parsing effects such as `.trim()` are rejected rather than
 silently ignored. Use portable constraints such as `.min()` and `.nonnegative()`.
+
+## Triggers
+
+Both `createWorkflow` and `createAgent` accept `Triggers<Input>`. Studio runs (`manual`) and
+API runs (`api`, including `eigenpal run`) default to on. Email and webhooks are opt-in.
+Change triggers in code and release the project. Only live versions receive deliveries.
+For an upgrade from 1.0, check every address in the project before deploying. Copy any
+Studio addresses that you want to keep into code, including their sender and reply rules.
+
+### Receive email
+
+Declare an alias and an explicit allowlist. For the whole message, use `emailInputSchema`
+(the inferred type is exported as `EmailInput`).
+
+```ts
+import { createWorkflow, emailInputSchema } from '@eigenpal/automations';
+
+export default createWorkflow({
+  inputSchema: emailInputSchema,
+  triggers: {
+    manual: false,
+    api: false,
+    email: {
+      aliases: [{ address: 'intake', allowlist: ['*@acme.com'], replyConfig: { on: 'never' } }],
+    },
+  },
+}).output(({ input }) => ({
+  sender: input.email.from,
+  subject: input.email.subject,
+  files: input.attachments?.length ?? 0,
+}));
+```
+
+- Copy the full address from Studio after release, including the organization suffix
+  (`intake+acme@agent.eigenpal.com`). Each alias belongs to one automation in the organization.
+- `allowlist` accepts exact mailboxes, `'*@acme.com'` for a domain and `'*'` for any sender.
+  `[]` accepts nobody. Keep `requireSenderAuth` on (the default) to check the From domain.
+- Replies go to Reply-To or From by default and can include results or errors.
+  `replyConfig: { mode: 'all' }` can copy other participants. Use `{ on: 'never' }` to disable replies.
+- `enabled: false` on an alias pauses that address. On `triggers.email` it pauses every alias.
+  At the top level of the automation it switches off all four triggers.
+
+The default input contains `email` (from, delivery addresses in `to`, nullable `subject`,
+`text` and `messageId`, and optional attachment metadata) and `_trigger` (type, alias and
+invocationId). Workflows get supported files in `attachments`. Agents get files separately.
+
+### Map an email to an existing input
+
+`inputMapping` replaces the default input. Its keys name input fields and its values use
+`EmailPointer` paths. The SDK checks required keys, field types and defaults. Inline mappings
+are inferred. Use `satisfies Triggers<...>` for a separate configuration or
+`EmailInputMapping<Input>` for just the mapping.
+
+```ts
+import { createWorkflow, file, type Triggers } from '@eigenpal/automations';
+import { z } from 'zod';
+
+const inputSchema = z.object({ subject: z.string(), invoice: file() });
+const triggers = {
+  email: {
+    aliases: [{ address: 'invoices', allowlist: ['ap@partner.com'] }],
+    inputMapping: {
+      subject: { pointer: '/email/subject', default: '(no subject)' },
+      invoice: '/attachments/0',
+    },
+  },
+} satisfies Triggers<z.input<typeof inputSchema>>;
+
+export default createWorkflow({ inputSchema, triggers }).output(({ input }) => ({
+  subject: input.subject,
+  fileId: input.invoice.fileId,
+}));
+```
+
+A missing string path rejects the message, so this example requires a supported attachment.
+An object entry uses its default for missing or null values and omits the field if no default
+is set. Map `'/attachments'` to `z.array(file())` for all supported files, including an empty
+array when there are none. `'/email/attachments'` selects metadata. Files you omit stay out
+of the run. Use zero-based indices without signs, fractions or leading zeros. For example,
+`'/attachments/1'` selects the second supported file. Metadata indices count downloaded
+attachments, including types that may have been skipped when selecting supported files.
+
+To use a mapping with an agent, derive its type from the same input schema. The sender
+is always a string. The subject can be null, so this agent supplies a default.
+
+```ts
+import { createAgent, type EmailInputMapping } from '@eigenpal/automations';
+import { z } from 'zod';
+
+const inputSchema = z.object({ sender: z.string(), subject: z.string() });
+const inputMapping = {
+  sender: '/email/from',
+  subject: { pointer: '/email/subject', default: '(no subject)' },
+} satisfies EmailInputMapping<z.input<typeof inputSchema>>;
+
+export default createAgent({
+  instructions: 'Classify the request using the sender and subject.',
+  inputSchema,
+  triggers: {
+    email: {
+      aliases: [{ address: 'requests', allowlist: ['*@acme.com'], replyConfig: { on: 'never' } }],
+      inputMapping,
+    },
+  },
+});
+```
+
+### Receive webhooks
+
+`triggers: { webhook: true }` enables bearer authentication. Generate a bearer secret in Studio
+or with the CLI after release. A `webhook` object can specify `auth`, `verify`, `dedupe`,
+`filter` and `inputMapping`. Webhook mappings read JSON pointers from the request payload.
+Use `InputMapping<Input>` for a separate declaration. The SDK checks required keys and
+default types. Use `''` for the whole payload or a path such as `'/event/id'` for a field.
+The input schema validates the actual payload when it arrives.
 
 ## Add filesystem access
 
@@ -226,8 +340,8 @@ sandbox provisioning; it never silently downgrades the agent.
 ## Files
 
 Templates, instructions, documents and skills are plain files anywhere in the project. A workflow or agent uses one
-by importing it, and where it passes the import says what the file is. There are no marker files, factories,
-titles or YAML manifests. The full reference: https://docs.eigenpal.com/sdks/automations/files
+by importing it, and where it passes the import says what the file is. There are no marker files, factories
+or YAML manifests. The full reference: https://docs.eigenpal.com/sdks/automations/files
 
 TypeScript knows these imports through the file types of this package. Add them to `tsconfig.json` once
 (`eigenpal init` does):
@@ -266,7 +380,6 @@ import style from '../../policies/invoice-style.md';
 import checks from '../../skills/invoice-checks/SKILL.md';
 
 export default createAgent({
-  title: 'Invoice reviewer',
   instructions: ['Check the invoice using the tax policy and the rates.', style],
   files: [policy, rates, checks],
 }).withFilesystem();
@@ -322,7 +435,6 @@ import { createAgent, createTool, exactDiff, llmJudge, weightedScore } from '@ei
 import { z } from 'zod';
 
 const invoice = createAgent({
-  title: 'Invoice reviewer',
   instructions:
     'Review the supplied invoice, call calculateTotal, and return the supplier, amounts, and a factual summary.',
   inputSchema: z.object({ invoice: z.string() }),

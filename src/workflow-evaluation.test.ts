@@ -6,7 +6,7 @@ import { createAgent, exactDiff, llmJudge, weightedScore } from './index';
 import { createWorkflow } from './workflow/types';
 
 const Output = z.object({ total: z.number(), summary: z.string() });
-const agent = () => createAgent({ title: 'Invoice', outputSchema: Output });
+const agent = () => createAgent({ outputSchema: Output });
 const flow = () =>
   createWorkflow({ inputSchema: z.object({}), outputSchema: Output }).output(() => ({
     total: 1,

@@ -8,7 +8,6 @@ import { calculateTotal } from './shared/calculate-total.ts';
 import { invoiceInput, invoiceOutput } from './shared/invoice-schema.ts';
 
 export default createAgent({
-  title: 'Invoice reviewer',
   inputSchema: invoiceInput,
   outputSchema: invoiceOutput,
   // Always read: AGENT.md, then the style guide. Looked up when needed: the policy, the summary template

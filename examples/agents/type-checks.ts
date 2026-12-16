@@ -4,7 +4,6 @@ import { createAgent, llmJudge, weightedScore } from '@eigenpal/automations';
 import { z } from 'zod';
 
 const agent = createAgent({
-  title: 'Typing examples',
   instructions: 'Return an invoice total.',
   outputSchema: z.strictObject({ total: z.number(), summary: z.string() }),
 });
@@ -64,11 +63,11 @@ evaluated.defineEvalPass(
 import policy from './policies/tax-policy.md';
 import checks from './skills/invoice-checks/SKILL.md';
 // Always read: instructions (text and text files). Looked up when needed: files (documents and skills).
-createAgent({ title: 'Portable', instructions: ['Check every invoice.', policy] });
-createAgent({ title: 'Filesystem', files: [policy, checks] }).withFilesystem();
+createAgent({ instructions: ['Check every invoice.', policy] });
+createAgent({ files: [policy, checks] }).withFilesystem();
 // @ts-expect-error A skill is a folder the agent looks up, never instructions.
-createAgent({ title: 'Invalid', instructions: [checks] });
+createAgent({ instructions: [checks] });
 // @ts-expect-error Skills are files of the agent, not a filesystem option.
-createAgent({ title: 'Invalid' }).withFilesystem({ skills: { checks } });
+createAgent({}).withFilesystem({ skills: { checks } });
 // @ts-expect-error Project files are imports, never unchecked version strings.
-createAgent({ title: 'Invalid', dependencies: { 'workspace:resources.knowledge.typo': '1.0.0' } });
+createAgent({ dependencies: { 'workspace:resources.knowledge.typo': '1.0.0' } });

@@ -1,5 +1,24 @@
 # @eigenpal/automations
 
+## 1.1.0
+
+### Minor Changes
+
+- e08a628: An automation is addressed by its name or its id everywhere. `eigenpal run`, `eval`, `automations get`, `webhooks`, `runs list --automation` and `reviews list --automation` take an id where they took a name (with `@version` behind it), and in a clone the id of that project's automation means the same as its name, so `run <id>` runs the local source. `eigenpal check` still reads folders: it takes names and paths, and says so when given an id. In a workflow, `.invoke({ workflow: 'wf_...' })` and `.invoke({ agent: 'agent_...' })` work like the name does; a name stays better in code, because ids differ between environments.
+
+  **Breaking:** the `automationId` filter of `GET /api/v1/reviews` is now `automation`, as in `GET /api/v1/runs`.
+
+- e08a628: **Breaking: `createAgent` and `createWorkflow` take the same options with the same meaning.**
+  - `title` is gone: an agent's name is its folder's name, as a workflow's is. `createAgent` needs its argument; `createAgent({})` is valid.
+  - `triggers` has one shape for both kinds: `manual`, `api`, `email` and `webhook`. An email address or a webhook starts a workflow and an agent alike; `inputMapping` picks the input from either. `manual: false` works for agents. Use `emailInputSchema` and `EmailInput` for the whole message, or map fields and files with checked `EmailPointer` paths. Addresses normalize to the local alias used for delivery. Both email and webhook mappings check required input keys and default types. Webhook pointers must be empty or begin with `/`.
+  - `timeout` is the longest the whole run may take, for both kinds, and `retry` tries a failed run again, as the same run. A workflow's old `timeout` and `retry`, the defaults of each step, are `stepTimeout` and `stepRetry`.
+  - `inputSchema` and `outputSchema` take a zod object or `jsonSchema({ ... })`; a bare JSON Schema object is refused.
+  - An agent that imports a `.json` file gets its value, not its text.
+  - A run's `timeout` is at most 30 days and a step's at most 24; a longer one is refused.
+  - New on agents: `reasoningEffort` and `enabled`.
+
+  `eigenpal upgrade` makes the renames.
+
 ## 1.0.9
 
 ### Minor Changes

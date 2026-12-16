@@ -22,6 +22,8 @@ import {
   instructionsSchema,
   refuseSkillInstructions,
 } from './resources.js';
+import { assertSchema, fieldsOf } from './schema-check.js';
+import { normalizeTriggers } from './triggers.js';
 import { DefinitionError } from './workflow/errors.js';
 import type { ProjectFile } from './workflow/values.js';
 
@@ -29,7 +31,6 @@ export type {
   AgentConfig,
   AgentCore,
   AgentDefinition,
-  AgentEmailAlias,
   AgentEvaluators,
   AgentOptions,
   AutomationDefinition,
@@ -70,14 +71,14 @@ function definitionParse<T>(
 }
 
 /**
- * Define an agent: an `agent.ts` in a folder of its own default-exports it. The folder's name is the agent's
- * name in the project; `title` is what people see.
+ * Define an agent: an `agent.ts` in a folder of its own, anywhere in the project, default-exports it. The folder's
+ * name is the agent's name (`sales/triage/agent.ts` is `triage`); there is no name option.
  */
 export function createAgent<
   I extends DefinitionSchema | undefined = undefined,
   O extends DefinitionSchema | undefined = undefined,
 >(options: AgentOptions<I, O>): AgentDefinition<I, O> {
-  const { inputSchema, outputSchema, tools, instructions, files, ...config } = options;
+  const { inputSchema, outputSchema, tools, instructions, files, triggers, ...config } = options;
   // Instructions that are text only stay text (the manifest's `instructions`); with a file, compileAgent joins
   // them from the captured file.
   if (instructions !== undefined) refuseSkillInstructions(instructions);
@@ -111,6 +112,9 @@ export function createAgent<
     },
     'createAgent()'
   );
+  for (const [field, schema] of Object.entries({ inputSchema, outputSchema }))
+    if (schema !== undefined) assertSchema(schema, `createAgent({ ${field} })`);
+  const normalizedTriggers = normalizeTriggers('createAgent()', triggers, fieldsOf(inputSchema));
   function build(
     config: AgentConfig,
     evaluation: EvaluationState = EMPTY_EVALUATION
@@ -133,6 +137,7 @@ export function createAgent<
       ...(agentFiles.length ? { files: freezeEvaluationData(agentFiles) } : {}),
       ...(toolMap === undefined ? {} : { tools: toolMap }),
       config: freeze(config),
+      triggers: freeze(normalizedTriggers),
       ...(inputSchema === undefined ? {} : { inputSchema }),
       ...(outputSchema === undefined ? {} : { outputSchema }),
       ...(names.length
@@ -224,8 +229,6 @@ export type {
   StepContext,
   StepRun,
   StepType,
-  Triggers,
-  WebhookTrigger,
   Workflow,
   WorkflowEvaluators,
   WorkflowOptions,
@@ -243,4 +246,15 @@ export type {
   Text,
 } from './workflow/values.js';
 
+export { emailInputSchema, type EmailInput } from './email-input.js';
+export type {
+  EmailAlias,
+  EmailInputMapping,
+  EmailPointer,
+  EmailTrigger,
+  InputMapping,
+  JsonPointer,
+  Triggers,
+  WebhookTrigger,
+} from './triggers.js';
 export type { WebhookTriggerOptions } from './webhook-trigger.js';

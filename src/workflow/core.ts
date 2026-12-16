@@ -16,6 +16,8 @@ import {
   type EvaluationState,
 } from '../evaluation-chain.js';
 import type { CompiledEvaluation, EvaluatorInput } from '../evaluation.js';
+import { checkSchema, fieldsOf } from '../schema-check.js';
+import { normalizeTriggers, type NormalizedTriggers } from '../triggers.js';
 import { FORMER_NAMES, isKnownStepType } from './catalog.js';
 import {
   AGENT_NAME,
@@ -24,9 +26,11 @@ import {
   ENV_NAME,
   execute,
   isAgent,
+  isOtherWorkflow,
   isRawJsonSchema,
   isVersionSelector,
   isWorkflow,
+  jsonSchemaOf,
   nameOf,
   notAVersion,
   SAME_PROJECT_AGENT_PIN,
@@ -56,7 +60,7 @@ export interface OutlineNode {
    * template (`{{ steps.parse.output.text }}`, see selector-preview.ts). For display; absent when not followed.
    */
   settings?: unknown;
-  /** invoke: what it runs, and how. */
+  /** invoke: the name of what it runs (`project/name` for a workflow of another project), and how. */
   target?: string;
   /** invoke: the release the target is pinned to (an exact version, a range, a commit or `live`), as written. */
   version?: string;
@@ -83,8 +87,6 @@ export interface OutlineNode {
 }
 /** What the app stores about a workflow as its index (spec B.7). It is not what runs. */
 export interface Manifest {
-  /** The format of this object. Bumped only when a reader would misread it. */
-  schemaVersion: 1;
   /** The workflow's name: its folder's name, when the project was loaded (`identify`, `loadProject`). */
   name?: string;
   description?: string;
@@ -95,8 +97,14 @@ export interface Manifest {
   triggers: NormalizedTriggers;
   /** Every variable a step of the workflow (or of a workflow it runs inline) lists in `env`. */
   env: string[];
+  /** Whether a whole run that fails is tried again. */
   retry?: Retry;
+  /** The default `retry` of every step that declares none, for a step type that is safe to replay. */
+  stepRetry?: Retry;
+  /** The whole run's limit, in milliseconds. */
   timeout?: number;
+  /** The timeout of every step that declares none, in milliseconds. */
+  stepTimeout?: number;
   /** The provider id for ai steps that pick none (`createWorkflow({ model })`). */
   model?: string;
   /** The evaluator plan, the same shape an agent compiles to (`.defineEvaluator()` ... `.defineEvalPass()`). */
@@ -111,13 +119,6 @@ export interface Manifest {
    */
   outputFields?: Record<string, string>;
 }
-export interface NormalizedTriggers {
-  manual: boolean;
-  api: boolean;
-  email?: true | { allowlist: { domains?: string[]; emails?: string[] } };
-  webhook?: Record<string, unknown>;
-}
-
 export interface BuiltWorkflow {
   kind: 'workflow';
   head: Head;
@@ -126,21 +127,6 @@ export interface BuiltWorkflow {
   readonly evaluation?: EvaluationState;
   describe(): Manifest;
   run(input: unknown, options?: EngineOptions): Promise<RunResult>;
-}
-
-function normalizeTriggers(t: unknown): NormalizedTriggers {
-  const o = (t ?? {}) as {
-    manual?: boolean;
-    api?: boolean;
-    email?: boolean | { allowlist: { domains?: string[]; emails?: string[] } };
-    webhook?: boolean | Record<string, unknown>;
-  };
-  return {
-    manual: o.manual ?? true,
-    api: o.api ?? true,
-    ...(o.email ? { email: o.email === true ? true : { allowlist: o.email.allowlist } } : {}),
-    ...(o.webhook ? { webhook: o.webhook === true ? { auth: ['bearer'] } : o.webhook } : {}),
-  };
 }
 
 /** A setting's value as the outline shows it: plain data, a selector previewed, or nothing when not followed. */
@@ -156,7 +142,7 @@ function plain(value: unknown): unknown {
 /** The target as the outline shows it. Nothing runs: a target picked by code is "(chosen at run time)". */
 function targetLabel(n: Extract<Node, { kind: 'invoke' }>): string {
   if (n.agent !== undefined)
-    return `agents.${typeof n.agent === 'string' ? n.agent : (agentName(n.agent) ?? '(an agent)')}`;
+    return typeof n.agent === 'string' ? n.agent : (agentName(n.agent) ?? '(an agent)');
   const t = n.workflow;
   return isWorkflow(t)
     ? (nameOf(t) ?? '(a workflow of this project)')
@@ -267,7 +253,7 @@ function outline(b: Body): OutlineNode[] {
         ...describeField(n.description),
         ...(settings !== undefined ? { settings } : {}),
         ...(n.retry ? { retry: n.retry } : {}),
-        ...(n.timeout ? { timeout: n.timeout } : {}),
+        ...((n.timeout ?? n.custom?.timeout) ? { timeout: n.timeout ?? n.custom?.timeout } : {}),
         ...(n.env?.length ? { env: n.env } : {}),
         ...(n.custom?.outputSchema
           ? { outputSchema: stepOutputSchema(n.custom.outputSchema) }
@@ -379,15 +365,24 @@ function finish(
           `${name ? `${name}: ` : ''}Evaluation registration must end with defineEvalPass. After the last .defineEvaluator(...), add .defineEvalPass(weightedScore({ weights: { ${names.map((n) => `${JSON.stringify(n)}: 1`).join(', ')} }, threshold: 1 })) (weightedScore from '@eigenpal/automations').`
         );
       return {
-        schemaVersion: 1,
         ...(name ? { name } : {}),
         ...describeField(head.description),
-        inputSchema: toJsonSchema(head.inputSchema, 'input'),
-        ...(head.outputSchema ? { outputSchema: toJsonSchema(head.outputSchema) } : {}),
-        triggers: normalizeTriggers(head.triggers),
+        inputSchema: head.rawInput
+          ? jsonSchemaOf(head.rawInput)
+          : toJsonSchema(head.inputSchema, 'input'),
+        ...(head.outputSchema
+          ? {
+              outputSchema: head.rawOutput
+                ? jsonSchemaOf(head.rawOutput)
+                : toJsonSchema(head.outputSchema),
+            }
+          : {}),
+        triggers: head.triggers,
         env: [...new Set(envOf(body))].sort(),
         ...(head.retry !== undefined ? { retry: head.retry } : {}),
+        ...(head.stepRetry !== undefined ? { stepRetry: head.stepRetry } : {}),
         ...(head.timeout !== undefined ? { timeout: head.timeout } : {}),
+        ...(head.stepTimeout !== undefined ? { stepTimeout: head.stepTimeout } : {}),
         ...(head.model ? { model: head.model } : {}),
         ...(evaluation.pass
           ? { evaluation: definitionError(() => compileEvaluation(evaluation)) }
@@ -467,7 +462,7 @@ const fn = (v: unknown, where: string): Fn => {
   if (typeof v !== 'function') throw new DefinitionError(`${where} must be a function.`);
   return v as Fn;
 };
-export function checkRetry(retry: unknown, where: string): Retry | undefined {
+export function checkRetry(retry: unknown, where: string, option = 'retry'): Retry | undefined {
   if (retry === undefined) return undefined;
   if (retry === 'automatic' || retry === 'never') return retry;
   const n = (retry as { maxAttempts?: unknown } | null)?.maxAttempts;
@@ -482,20 +477,32 @@ export function checkRetry(retry: unknown, where: string): Retry | undefined {
   )
     return { maxAttempts: n };
   throw new DefinitionError(
-    `${where}: retry is 'automatic', 'never' or { maxAttempts: 1 to 10 }; got ${JSON.stringify(retry)}.`
+    `${where}: ${option} is 'automatic', 'never' or { maxAttempts: 1 to 10 }; got ${JSON.stringify(retry)}.`
   );
 }
+const DAY_MS = 24 * 60 * 60_000;
 /**
- * The longest `timeout` of an invoked child run: 30 days, the platform's limit (`MAX_INVOKE_TIMEOUT_MS` in
- * `@eigenpal/types`). A child that waits for a person pauses without a timeout.
+ * The longest `timeout` of a run, started on its own or by an `.invoke`: 30 days, the platform's limit
+ * (`MAX_INVOKE_TIMEOUT_MS` in `@eigenpal/types`). Time waiting for a person does not count.
  */
-export const MAX_INVOKE_TIMEOUT_MS = 30 * 24 * 60 * 60_000;
-export function checkTimeout(timeout: unknown, where: string): number | undefined {
+const MAX_RUN_TIMEOUT_MS = 30 * DAY_MS;
+/** The longest `timeout` of a step: a JavaScript timer holds just over 24 days, and fires at once when given more. */
+const MAX_STEP_TIMEOUT_MS = 24 * DAY_MS;
+export function checkTimeout(
+  timeout: unknown,
+  where: string,
+  { option = 'timeout', max = MAX_STEP_TIMEOUT_MS }: { option?: string; max?: number } = {}
+): number | undefined {
   if (timeout === undefined) return undefined;
-  if (typeof timeout === 'number' && Number.isInteger(timeout) && timeout > 0) return timeout;
-  throw new DefinitionError(
-    `${where}: timeout is a whole number of milliseconds above 0 (seconds(30), minutes(10)); got ${JSON.stringify(timeout)}.`
-  );
+  if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout <= 0)
+    throw new DefinitionError(
+      `${where}: ${option} is a whole number of milliseconds above 0 (seconds(30), minutes(10)); got ${typeof timeout === 'number' ? timeout : JSON.stringify(timeout)}.`
+    );
+  if (timeout > max)
+    throw new DefinitionError(
+      `${where}: ${option} is at most ${max / DAY_MS} days (${max} ms); got ${timeout}. Time waiting for a person does not count.`
+    );
+  return timeout;
 }
 export function checkEnv(env: unknown, where: string): readonly string[] | undefined {
   if (env === undefined) return undefined;
@@ -900,13 +907,12 @@ function makeFlow(shared: Shared, nodes: readonly Node[]): BuiltFlow {
           throw new DefinitionError(
             `${where}: a target the code picks names its version itself: ({ input }) => \`other-project/billing@^2\`.`
           );
-        if (!split?.target.includes('/'))
+        if (!isOtherWorkflow(split?.target ?? ''))
           throw new DefinitionError(`${where}: ${SAME_PROJECT_PIN}.`);
         if (!isVersionSelector(version))
           throw new DefinitionError(`${where}: ${notAVersion(version)}`);
       }
-      // An agent pin (`agent: 'reviewer@3'`, `version: '^1'`) can only ever have named an old
-      // agents.<name>@ tag, which is not a version since project releases.
+      // An agent runs at the commit the workflow runs at: the project is released as a whole.
       const target = split ? split.target : named;
       if (toAgent && version !== undefined)
         throw new DefinitionError(`${where}: ${SAME_PROJECT_AGENT_PIN}.`);
@@ -938,17 +944,13 @@ function makeFlow(shared: Shared, nodes: readonly Node[]): BuiltFlow {
           refuse(d as never, ['tags', 'timeout'], where, "It is only for mode: 'child'.");
           if (d.wait !== undefined)
             throw new DefinitionError(`${where}: wait is only for mode: 'child'.`);
-          if (typeof target === 'string' && target.includes('/'))
+          if (typeof target === 'string' && isOtherWorkflow(target))
             throw new DefinitionError(
-              `${where}: "${target}" is in another project, so its steps cannot run inside this run. Add mode: 'child'.`
+              `${where}: "${target}" is in another project or named by its id, so its steps cannot run inside this run. Add mode: 'child'.`
             );
         }
       }
-      const timeout = checkTimeout(d.timeout, where);
-      if (timeout !== undefined && timeout > MAX_INVOKE_TIMEOUT_MS)
-        throw new DefinitionError(
-          `${where}: timeout of a child run is at most 30 days (${MAX_INVOKE_TIMEOUT_MS} ms); got ${timeout}. A child that waits for a person does not time out.`
-        );
+      const timeout = checkTimeout(d.timeout, where, { max: MAX_RUN_TIMEOUT_MS });
       if (d.maxTurns !== undefined && (!Number.isInteger(d.maxTurns) || d.maxTurns < 1))
         throw new DefinitionError(`${where}: maxTurns is a whole number above 0.`);
       return add({
@@ -1022,26 +1024,12 @@ const HEAD_OPTIONS = [
   'outputSchema',
   'triggers',
   'retry',
+  'stepRetry',
   'timeout',
+  'stepTimeout',
   'model',
   'enabled',
 ];
-
-/** An email trigger is on, off, or limited to some senders. A misspelt limit must not read as "everyone". */
-function checkEmailTrigger(triggers: unknown): void {
-  const email = (triggers as { email?: unknown } | undefined)?.email;
-  if (email === undefined || typeof email === 'boolean') return;
-  const only = (v: unknown, keys: string[]) =>
-    !!v &&
-    typeof v === 'object' &&
-    !Array.isArray(v) &&
-    Object.keys(v).every((k) => keys.includes(k));
-  const list = (email as { allowlist?: unknown } | null)?.allowlist;
-  if (!only(email, ['allowlist']) || !only(list, ['domains', 'emails']))
-    throw new DefinitionError(
-      'createWorkflow({ triggers: { email } }) is true, false or { allowlist: { domains, emails } }.'
-    );
-}
 
 /** The checked options of `createWorkflow({...})`. */
 export function checkHead(o: Record<string, unknown>): Head {
@@ -1063,30 +1051,38 @@ export function checkHead(o: Record<string, unknown>): Head {
       throw new DefinitionError(
         `createWorkflow({ ${k} }) is not an option. The options are ${HEAD_OPTIONS.join(', ')}.`
       );
-  if (!(o.inputSchema instanceof z.ZodObject))
+  if (o.inputSchema === undefined)
     throw new DefinitionError(
-      'createWorkflow({ inputSchema }) must be a zod object: inputSchema: z.object({ ... }).'
+      'createWorkflow({ inputSchema }) is required: a zod object, inputSchema: z.object({ ... }), or jsonSchema({ ... }).'
     );
-  if (o.outputSchema !== undefined && !(o.outputSchema instanceof z.ZodType))
-    throw new DefinitionError('createWorkflow({ outputSchema }) must be a zod type.');
+  const input = checkSchema(o.inputSchema, 'createWorkflow({ inputSchema })');
+  const output =
+    o.outputSchema === undefined
+      ? undefined
+      : checkSchema(o.outputSchema, 'createWorkflow({ outputSchema })');
   if (o.model !== undefined && typeof o.model !== 'string')
     throw new DefinitionError(
       'createWorkflow({ model }) is a provider id, for example "openai/gpt-6-luna".'
     );
-  checkEmailTrigger(o.triggers);
   if (o.enabled !== undefined && typeof o.enabled !== 'boolean')
     throw new DefinitionError('createWorkflow({ enabled }) is true or false.');
   const retry = checkRetry(o.retry, 'createWorkflow()');
-  const timeout = checkTimeout(o.timeout, 'createWorkflow()');
+  const stepRetry = checkRetry(o.stepRetry, 'createWorkflow()', 'stepRetry');
+  const timeout = checkTimeout(o.timeout, 'createWorkflow()', { max: MAX_RUN_TIMEOUT_MS });
+  const stepTimeout = checkTimeout(o.stepTimeout, 'createWorkflow()', { option: 'stepTimeout' });
   return {
-    inputSchema: o.inputSchema,
+    inputSchema: input.parser,
+    ...(input.raw ? { rawInput: input.raw } : {}),
     ...(o.description !== undefined
       ? { description: checkDescription(o.description, 'createWorkflow()') }
       : {}),
-    ...(o.outputSchema !== undefined ? { outputSchema: o.outputSchema as z.ZodType } : {}),
-    ...(o.triggers !== undefined ? { triggers: o.triggers } : {}),
+    ...(output ? { outputSchema: output.parser } : {}),
+    ...(output?.raw ? { rawOutput: output.raw } : {}),
+    triggers: normalizeTriggers('createWorkflow()', o.triggers, fieldsOf(o.inputSchema)),
     ...(retry !== undefined ? { retry } : {}),
+    ...(stepRetry !== undefined ? { stepRetry } : {}),
     ...(timeout !== undefined ? { timeout } : {}),
+    ...(stepTimeout !== undefined ? { stepTimeout } : {}),
     ...(o.model !== undefined ? { model: o.model as string } : {}),
     ...(o.enabled !== undefined ? { enabled: o.enabled as boolean } : {}),
   };

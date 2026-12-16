@@ -92,20 +92,18 @@ function safePath(value: string): boolean {
   );
 }
 
-// Deliberately no defaults: preserve omitted fields for the existing platform parser.
 const positiveInteger = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+/** The settings of `createAgent`, besides its schemas, instructions, files, tools and triggers. */
 export const agentConfigSchema = z.strictObject({
-  /** What people see. The agent's name is its folder's name. */
   title: z
-    .string({
-      error: (issue) =>
-        issue.input === undefined
-          ? "title is required: the name people see, for example createAgent({ title: 'Invoice reader', ... }). The agent's own name is its folder's"
-          : undefined,
+    .undefined({
+      error:
+        "title was removed; the agent's name is its folder's name (`eigenpal upgrade` edits it)",
     })
-    .min(1),
+    .optional(),
   description: z.string().optional(),
   model: z.string().optional(),
+  reasoningEffort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
   instructions: z
     .string()
     .min(1)
@@ -114,34 +112,14 @@ export const agentConfigSchema = z.strictObject({
     .optional(),
   filesystem: z.boolean().optional(),
   workspace: filesystemOptionsSchema.optional(),
-  /** At most this many model requests, retries included. */
   maxTurns: positiveInteger.optional(),
-  /** Milliseconds of active execution, preparation included and time parked for a person excluded. */
   timeout: positiveInteger.optional(),
-  /** At most this many model credits (one credit is one cent). */
   maxCredits: z.number().positive().finite().optional(),
-  triggers: z
-    .strictObject({
-      api: z.boolean().optional(),
-      email: z
-        .strictObject({
-          enabled: z.boolean().optional(),
-          aliases: z
-            .array(
-              z.union([
-                z.string().includes('@'),
-                z.strictObject({
-                  address: z.string().includes('@'),
-                  allowlist: z.array(z.string()).optional(),
-                  replyConfig: z.record(z.string(), z.json()).optional(),
-                  requireSenderAuth: z.boolean().optional(),
-                  enabled: z.boolean().optional(),
-                }),
-              ])
-            )
-            .optional(),
-        })
-        .optional(),
-    })
+  retry: z
+    .union([
+      z.enum(['automatic', 'never']),
+      z.strictObject({ maxAttempts: z.number().int().min(1).max(10) }),
+    ])
     .optional(),
+  enabled: z.boolean().optional(),
 });

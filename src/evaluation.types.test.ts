@@ -3,7 +3,6 @@ import { compileAgent } from './compiler.js';
 import { createAgent, exactDiff, file, llmJudge, weightedScore } from './index.js';
 export function authoringTypeContracts() {
   const base = createAgent({
-    title: 'Typed',
     outputSchema: z.object({ total: z.number(), nested: z.object({ name: z.string() }) }),
   });
   const chain = base
@@ -142,7 +141,6 @@ export function authoringTypeContracts() {
   }
 
   const rowsAgent = createAgent({
-    title: 'Rows',
     outputSchema: z.object({ rows: z.array(z.object({ sku: z.string(), price: z.number() })) }),
   });
   rowsAgent.defineEvaluator(
@@ -171,7 +169,6 @@ export function authoringTypeContracts() {
 
 export function tupleInferenceContract() {
   createAgent({
-    title: 'Tuple output',
     outputSchema: z.object({ pair: z.tuple([z.string(), z.number()]) }),
   })
     .defineEvaluator('tuple', ({ actual, expected }) => {
@@ -203,8 +200,8 @@ export function tupleInferenceContract() {
 }
 
 export function heterogeneousCompilationContract() {
-  const left = createAgent({ title: 'Left', outputSchema: z.object({ text: z.string() }) });
-  const right = createAgent({ title: 'Right', outputSchema: z.object({ amount: z.number() }) })
+  const left = createAgent({ outputSchema: z.object({ text: z.string() }) });
+  const right = createAgent({ outputSchema: z.object({ amount: z.number() }) })
     .defineEvaluator('positive', ({ actual }) => (actual.amount > 0 ? 1 : 0))
     .defineEvalPass(({ positive }) => positive === 1);
   [left, right].map(compileAgent);
@@ -218,7 +215,6 @@ export function heterogeneousCompilationContract() {
 // Dogfood, 3 Dec: a judge's `select` saw `input` as a nullable JsonProjection, so reading a field needed casts.
 export function typedJudgeInputContract() {
   const claims = createAgent({
-    title: 'Claims',
     inputSchema: z.object({
       claim_lines: z.array(z.object({ amount: z.number() })),
       contract: file(),

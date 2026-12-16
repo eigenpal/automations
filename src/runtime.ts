@@ -4,7 +4,8 @@
  */
 export { MARK, type Reply, type ToHost, type ToRunner } from './runtime/protocol.js';
 export { describeProject, runSession, type SessionIO } from './runtime/session.js';
-export type { BuiltWorkflow, Manifest, NormalizedTriggers, OutlineNode } from './workflow/core.js';
+export type { NormalizedTriggers } from './triggers.js';
+export type { BuiltWorkflow, Manifest, OutlineNode } from './workflow/core.js';
 export {
   identify,
   invoked,

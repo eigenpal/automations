@@ -26,16 +26,15 @@ Node.js 22+ and Bun are required. The example depends on `file:../..` so it uses
 - `agents/invoice/variants/evaluated.ts`: typed exact comparison, LLM judge, custom evaluator, weighted decision and an alternative boolean callback. Evaluations work with or without filesystem access. The same completed evaluation definition is reused with `.withFilesystem({ cwd: null })`; the original stays filesystem-free.
 - `type-checks.ts`: intentional mistakes marked `@ts-expect-error`. Remove a comment to inspect the diagnostic.
 
-Hover or request completion on tool inputs, evaluator output fields, optional expected values, weight keys, and pass callback score names. All come from the schema and evaluator chain. `maxCredits` limits model credits only; `timeout` bounds active compute time. Filesystem agents need a deployment with sandbox support; functional agents do not.
+Hover or request completion on tool inputs, evaluator output fields, optional expected values, weight keys, and pass callback score names. All come from the schema and evaluator chain. `maxCredits` limits model credits only; `timeout` is the longest the whole run may take, in milliseconds. Filesystem agents need a deployment with sandbox support; functional agents do not.
 
 Relative code imports use explicit `.ts` extensions, matching the source files you
 edit. The example tsconfig enables `allowImportingTsExtensions` with `noEmit`;
 EigenPal compiles definitions rather than asking you to emit JavaScript.
 
 Definition imports may refer to any file of the project: the agent's own code, its Markdown, documents and skills anywhere, and shared code.
-The compiler captures this static graph at the agent release commit. To explore
-another variant, open it directly; keep a literal `createAgent` call in `agent.ts`
-for Studio's draft configuration editing.
+The compiler captures this static graph at the project's release commit. To explore
+another variant, open it directly.
 
 ## Instructions and files
 
@@ -51,8 +50,8 @@ goes: must the model always read it, or look it up when it needs it? Open `agent
   fills; `skills/invoice-checks/SKILL.md` is a skill with a Python helper and a binary fixture, and importing
   it brings the whole folder. Skills need `.withFilesystem()`.
 
-Imports provide IDE navigation and catch misspelled paths; the agent's release commit
-pins everything, with no string version map. A file edit needs a new agent release to
+Imports provide IDE navigation and catch misspelled paths; the project's release commit
+pins everything, with no string version map. A file edit needs a new release to
 affect production.
 
 Skill files remain a directory. The sandbox installs them under

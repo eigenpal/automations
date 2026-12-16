@@ -6,7 +6,6 @@ import { calculateTotal } from '../shared/calculate-total.ts';
 import { invoiceInput, invoiceOutput } from '../shared/invoice-schema.ts';
 
 export default createAgent({
-  title: 'Functional invoice agent',
   instructions: ['Use calculateTotal with rate 0.2. Return tax, total and a short summary.', style],
   files: [policy, summary],
   inputSchema: invoiceInput,

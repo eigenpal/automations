@@ -5,7 +5,6 @@ import { createAgent, exactDiff, llmJudge, weightedScore } from './index';
 
 const base = () =>
   createAgent({
-    title: 'Invoice',
     outputSchema: z.object({ total: z.number(), summary: z.string() }),
   });
 describe('fluent evaluations', () => {
@@ -143,7 +142,7 @@ describe('fluent evaluations', () => {
     for (const name of ['__proto__', 'prototype', 'constructor', 'bad space', ''])
       expect(() => base().defineEvaluator(name as never, () => 1)).toThrow('name');
     expect(Object.keys(chain.evaluation!.evaluators)).toEqual(['quality']);
-    expect(() => createAgent({ title: 'old', evaluators: {} } as never)).toThrow();
+    expect(() => createAgent({ evaluators: {} } as never)).toThrow();
   });
   test('preserves advanced comparison options without source function serialization', () => {
     const definition = base()
@@ -160,7 +159,10 @@ describe('fluent evaluations', () => {
       options: { rules: { $: { numericTolerance: 0.01, allowExtraFields: false } } },
     });
     expect(() =>
-      exactDiff({ select: () => ({}), options: { rules: { $: {} }, numericTolerance: 0 } as never })
+      exactDiff({
+        select: () => ({}),
+        options: { rules: { $: {} }, numericTolerance: 0 } as never,
+      })
     ).toThrow();
     expect(() =>
       exactDiff({

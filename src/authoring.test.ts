@@ -1,31 +1,29 @@
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import { compileAgent } from './compiler';
-import { createAgent, createTool, createWorkflow, DefinitionError } from './index';
+import { createAgent, createTool, createWorkflow, DefinitionError, jsonSchema } from './index';
 
 describe('standalone authoring contract', () => {
-  test('an agent without a title says it is required and what it is for', () => {
-    expect(() => createAgent({} as never)).toThrow(
-      "title is required: the name people see, for example createAgent({ title: 'Invoice reader', ... })"
+  test('an agent takes no title: its name is its folder', () => {
+    expect(() => createAgent({ title: 'Invoice reader' } as never)).toThrow(
+      "title was removed; the agent's name is its folder's name (`eigenpal upgrade` edits it)"
     );
   });
 
   test('compiles an agent without platform libraries', () => {
-    expect(compileAgent(createAgent({ title: 'Standalone', triggers: { api: false } }))).toEqual({
+    expect(compileAgent(createAgent({ triggers: { api: false } }))).toEqual({
       schemaVersion: 1,
       kind: 'agent',
       manifest: {
-        schemaVersion: 1,
-        name: 'Standalone',
         filesystem: false,
-        triggers: { api: false },
+        triggers: { manual: true, api: false },
+        enabled: true,
       },
     });
   });
   test('preserves required fields, constraints and file annotations', () => {
     const compiled = compileAgent(
       createAgent({
-        title: 'Schema',
         inputSchema: z.strictObject({
           document: z.string().meta({ 'x-eigenpal-type': 'file' }),
           count: z.number().int().min(1),
@@ -44,15 +42,13 @@ describe('standalone authoring contract', () => {
     const schema = JSON.parse(
       '{"type":"object","properties":{"__proto__":{"type":"string"},"constructor":{"type":"number"}}}'
     );
-    const compiled = compileAgent(createAgent({ title: 'Raw schema', inputSchema: schema }));
+    const compiled = compileAgent(createAgent({ inputSchema: jsonSchema(schema) }));
     expect(compiled.inputSchema).toEqual(schema);
     expect(Object.hasOwn(compiled.inputSchema!.properties as object, '__proto__')).toBe(true);
   });
   test('rejects parsing effects rather than silently changing the contract', () => {
     expect(() =>
-      compileAgent(
-        createAgent({ title: 'Invalid', inputSchema: z.object({ text: z.string().trim() }) })
-      )
+      compileAgent(createAgent({ inputSchema: z.object({ text: z.string().trim() }) }))
     ).toThrow('inputSchema:');
   });
 });
@@ -60,38 +56,28 @@ describe('standalone authoring contract', () => {
 test('async tools fail during authoring or compilation even with raw JSON schemas', () => {
   const options = {
     description: 'Unsupported async tool',
-    inputSchema: { type: 'object' },
-    outputSchema: { type: 'object' },
+    inputSchema: jsonSchema({ type: 'object' }),
+    outputSchema: jsonSchema({ type: 'object' }),
     execute: async () => ({ ok: true }),
   };
+  // @ts-expect-error A tool returns its value, not a promise.
   expect(() => createTool(options)).toThrow('synchronous');
-  expect(() =>
-    compileAgent(createAgent({ title: 'Raw tool', tools: { invalid: options } }))
-  ).toThrow('synchronous');
+  expect(() => compileAgent(createAgent({ tools: { invalid: options as never } }))).toThrow(
+    'synchronous'
+  );
 });
 
 test('the folder names an agent: createAgent takes no id', () => {
   const definition = createAgent({
-    title: 'Friendly invoice reviewer',
     description: 'Inspect an invoice.',
   });
-  expect(compileAgent(definition).manifest).not.toHaveProperty('id');
-  expect(() => createAgent({ id: 'finance', title: 'Invalid' } as never)).toThrow(DefinitionError);
+  expect(compileAgent(definition).manifest).not.toHaveProperty('name');
+  expect(() => createAgent({ id: 'finance' } as never)).toThrow(DefinitionError);
 });
 
-test('agent limits are plain keys, stored as the guards the worker enforces', () => {
-  const definition = createAgent({
-    title: 'Limited',
-    maxTurns: 5,
-    timeout: 60_000,
-    maxCredits: 20,
-  });
-  expect(compileAgent(definition).manifest.guards).toEqual([
-    { kind: 'turns', value: 5 },
-    { kind: 'timeMs', value: 60_000 },
-    { kind: 'credits', value: 20 },
-  ]);
-  expect(() => createAgent({ title: 'Bad', maxTurns: 0 })).toThrow(DefinitionError);
+test('a limit must be above 0', () => {
+  expect(() => createAgent({ maxTurns: 0 })).toThrow(DefinitionError);
+  expect(() => createAgent({ timeout: -1 })).toThrow(DefinitionError);
 });
 
 describe('webhook trigger signing secret', () => {

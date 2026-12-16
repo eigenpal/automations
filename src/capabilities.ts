@@ -1,23 +1,6 @@
 import type { DefinitionSchema, InferSchema } from './definition.js';
+import { assertSchema } from './schema-check.js';
 import { DefinitionError } from './workflow/errors.js';
-
-/**
- * The stored form of an agent's limits (`maxTurns`, `timeout`, `maxCredits`): the compiled manifest keeps them
- * as the `guards` list the worker enforces.
- */
-export function limitGuards<T extends { maxTurns?: number; timeout?: number; maxCredits?: number }>(
-  config: T
-): Omit<T, 'maxTurns' | 'timeout' | 'maxCredits'> & {
-  guards?: { kind: 'turns' | 'timeMs' | 'credits'; value: number }[];
-} {
-  const { maxTurns, timeout, maxCredits, ...rest } = config;
-  const guards = [
-    ...(maxTurns !== undefined ? [{ kind: 'turns' as const, value: maxTurns }] : []),
-    ...(timeout !== undefined ? [{ kind: 'timeMs' as const, value: timeout }] : []),
-    ...(maxCredits !== undefined ? [{ kind: 'credits' as const, value: maxCredits }] : []),
-  ];
-  return { ...rest, ...(guards.length ? { guards } : {}) };
-}
 
 /** What a tool's `execute` is given. */
 export interface ToolContext<I> {
@@ -46,9 +29,9 @@ export function assertSynchronousTool(execute: unknown, field = 'execute'): void
 export function createTool<I extends DefinitionSchema, O extends DefinitionSchema>(options: {
   /** Model-facing explanation of when this tool is useful. */
   description: string;
-  /** Zod 4 or raw JSON object schema. Zod infers arguments; raw schemas infer unknown. */
+  /** The arguments: a zod object, or `jsonSchema<T>({ ... })`. */
   inputSchema: I;
-  /** Zod 4 or raw JSON object schema. Zod checks return types; both validate the returned JSON at runtime. */
+  /** What it returns: a zod object, or `jsonSchema<T>({ ... })`. Checked at run time too. */
   outputSchema: O;
   /** Synchronous, JSON-compatible computation. No host APIs or asynchronous I/O. */
   execute: (ctx: ToolContext<InferSchema<I>>) => InferSchema<O>;
@@ -56,6 +39,8 @@ export function createTool<I extends DefinitionSchema, O extends DefinitionSchem
   if (!options.description.trim() || typeof options.execute !== 'function')
     throw new DefinitionError('Tools require a description and execute callback');
   assertSynchronousTool(options.execute);
+  assertSchema(options.inputSchema, 'createTool({ inputSchema })');
+  assertSchema(options.outputSchema, 'createTool({ outputSchema })');
   return Object.freeze({ ...options });
 }
 // Runtime data only; executable callbacks stay in the separately isolated bundle.

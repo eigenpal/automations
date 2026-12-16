@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /**
- * Webhook trigger options for `createWorkflow({ triggers: { webhook } })`.
+ * Webhook options for `triggers.webhook` in `createAgent` and `createWorkflow`.
  * Mirrors `WebhookTriggerOptionsSchema` in @eigenpal/types (this package is
  * published without it); the platform parses the compiled definition again.
  * Secret values never appear here: `signingSecret` names the secret variable
@@ -117,9 +117,9 @@ export const WebhookOptionsSchema = z
         ])
       )
       .optional(),
-    /** A pointer (required), or `{ pointer, default? }` for an optional input. */
     /** The secret variable holding the signing secret, exactly `{{ env.NAME }}`. */
     signingSecret: z.string().max(200).optional(),
+    /** A pointer (required), or `{ pointer, default? }` for an optional path. */
     inputMapping: z
       .record(
         z.string().min(1),
