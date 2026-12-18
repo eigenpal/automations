@@ -9,6 +9,7 @@ import type { AutomationDefinition, EvaluatorName } from '../definition.js';
 import type { EvaluatorInput, WeightedPass } from '../evaluation.js';
 import type { TriggerInput, Triggers } from '../triggers.js';
 import { checkHead, start, stepType, type Manifest } from './core.js';
+import type { Extraction, Extractor, ParsedResult, Parser } from './documents.js';
 import { rawJsonSchema, type RawJsonSchema, type RunOptions, type RunResult } from './engine.js';
 import type { Retry } from './nodes.js';
 import type { StepOutputs } from './outputs.js';
@@ -216,6 +217,12 @@ export interface Workflows {}
 /** The agents of this project by name, written by `eigenpal check --fix` like `Workflows`. */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface Agents {}
+/** The parsers of this project by name, written by `eigenpal check --fix` like `Workflows`. */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface Parsers {}
+/** The extractors of this project by name, written by `eigenpal check --fix` like `Workflows`. */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface Extractors {}
 /** A workflow whose shape is not known here: another project, or a name made at run time. */
 type Unknown = Workflow<Record<string, unknown>, Record<string, unknown>, {}>;
 /** The name of a target written with its pin: 'billing@^2' is 'billing'. */
@@ -386,6 +393,49 @@ type InvokeResult<T, A, W> = [A] extends [undefined]
     : Invoked<OutputOf<T>>
   : AgentOutput<A>;
 
+// --------------------------------------------------------- parse, extract
+type ParserTarget = Parser | (keyof Parsers & string) | (string & {});
+type ExtractorTarget = Extractor | (keyof Extractors & string) | (string & {});
+/** What TypeScript shows on a target of another project without a release. */
+type Unpinned = "This is in another project: pin a release, 'other-project/invoice@^2'.";
+type DocumentPin<T> = T extends `${string}/${string}`
+  ? T extends `${string}@${string}`
+    ? unknown
+    : Unpinned
+  : T extends `${string}@${string}`
+    ? "A definition of this project always runs this commit's version: remove the @version."
+    : unknown;
+/** A definition of another project runs as a child run, which takes a timeout and tags; one of this project runs here. */
+type DocumentRun<I, S, T> = T extends `${string}/${string}`
+  ? {
+      /** Milliseconds the child run may take, counted from when it starts running. Default 300000. */
+      timeout?: number;
+      /** Tags for the child run. They are not inherited. */
+      tags?: Value<I, S, string | readonly string[]>;
+    }
+  : { timeout?: never; tags?: never };
+/** The files to read, in reading order. */
+type Files<I, S> = Value<I, S, FileRef | readonly FileRef[]>;
+/** What an extractor is given: files, or (one of this project) a document that is already parsed. */
+type DocumentSource<I, S, T> =
+  | {
+      /** The files to read, in reading order: one, or a list. */ files: Files<I, S>;
+      document?: never;
+    }
+  | {
+      files?: never;
+      /** The output of a `.parse` step: it is not read again. Only for an extractor of this project. */
+      document: T extends `${string}/${string}` ? never : Value<I, S, ParsedResult>;
+    };
+type ExtractedBy<T> =
+  T extends Workflow<any, Extraction<infer D>, any, any>
+    ? D
+    : T extends keyof Extractors
+      ? Extractors[T] extends Workflow<any, Extraction<infer D>, any, any>
+        ? D
+        : never
+      : Record<string, unknown>;
+
 /** A chain, or a chain ended with .output(pick). */
 type Chain<I> = Flow<I, any, any, any, any, any> | Workflow<I, any, any, any>;
 type ValueOf<B> =
@@ -540,6 +590,52 @@ export interface Flow<I, S, P, Out, A, V> {
     Out,
     A & Rec<NoInfer<Id>, InvokeResult<T, Ag, W>>,
     InvokeResult<T, Ag, W>
+  >;
+
+  /**
+   * Read files with a parser: an imported one, its name in this project (`'scans'`), or one of another project
+   * pinned to a release (`'other-project/scans@^2'`), which runs as a child run. After it, `steps.<id>` is the
+   * parsed document: `text`, `pages`, `documents`.
+   */
+  parse<const Id extends string, const T extends ParserTarget>(
+    def: {
+      id: NewId<Id, S & P>;
+      /** An imported parser, or its name. */
+      parser: T & NoInfer<DocumentPin<T>>;
+      /** The files to read, in reading order: one, or a list. */
+      files: Files<I, S>;
+    } & Common &
+      DocumentRun<I, S, T>
+  ): Flow<
+    I,
+    S & Rec<NoInfer<Id>, ParsedResult>,
+    P & Rec<NoInfer<Id>, ParsedResult>,
+    Out,
+    A & Rec<NoInfer<Id>, ParsedResult>,
+    ParsedResult
+  >;
+
+  /**
+   * Pull data out of files with an extractor: an imported one, its name in this project (`'invoice'`), or one of
+   * another project pinned to a release (`'other-project/invoice@^2'`), which runs as a child run. Give it
+   * `files`, or the `document` an earlier `.parse` step gave. After it, `steps.<id>` is `{ data, fields, documents }`:
+   * the data typed by the extractor's schema, and where each value came from.
+   */
+  extract<const Id extends string, const T extends ExtractorTarget>(
+    def: {
+      id: NewId<Id, S & P>;
+      /** An imported extractor, or its name. */
+      extractor: T & NoInfer<DocumentPin<T>>;
+    } & Common &
+      DocumentSource<I, S, T> &
+      DocumentRun<I, S, T>
+  ): Flow<
+    I,
+    S & Rec<NoInfer<Id>, Extraction<ExtractedBy<T>>>,
+    P & Rec<NoInfer<Id>, Extraction<ExtractedBy<T>>>,
+    Out,
+    A & Rec<NoInfer<Id>, Extraction<ExtractedBy<T>>>,
+    Extraction<ExtractedBy<T>>
   >;
 
   /**

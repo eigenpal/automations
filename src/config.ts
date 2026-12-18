@@ -121,5 +121,13 @@ export const agentConfigSchema = z.strictObject({
       z.strictObject({ maxAttempts: z.number().int().min(1).max(10) }),
     ])
     .optional(),
+  reviewQueue: z
+    .string()
+    .max(200)
+    .regex(
+      /^[a-z0-9][a-z0-9_-]*$/,
+      "Use the queue's name: the folder that holds its queue.ts, in lowercase letters, digits, - and _"
+    )
+    .optional(),
   enabled: z.boolean().optional(),
 });

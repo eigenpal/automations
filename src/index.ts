@@ -201,6 +201,22 @@ export type { BinaryAsset, ResourceDefinition, ResourceFile, TextAsset } from '.
 
 // ------------------------------------------------------------------ workflows (SDK 1.0.0)
 export type { Manifest, OutlineNode } from './workflow/core.js';
+export { createExtractor, createParser } from './workflow/documents.js';
+export type {
+  DocumentInput,
+  DocumentRef,
+  EvidenceRef,
+  Extraction,
+  Extractor,
+  ExtractorOptions,
+  FieldEvidence,
+  FieldPointer,
+  Fields,
+  FieldSource,
+  ParsedResult,
+  Parser,
+  ParserOptions,
+} from './workflow/documents.js';
 export { days, hours, minutes, seconds } from './workflow/durations.js';
 export type { RawJsonSchema } from './workflow/engine.js';
 export {
@@ -210,6 +226,8 @@ export {
   StepFailedError,
 } from './workflow/errors.js';
 export type { StepOutputs } from './workflow/outputs.js';
+export { createQueue } from './workflow/queue.js';
+export type { QueueDefinition, QueueOptions } from './workflow/queue.js';
 export type { StepInputs } from './workflow/registry.generated.js';
 export { createStep, createWorkflow, file, jsonSchema } from './workflow/types.js';
 export type {
@@ -218,11 +236,13 @@ export type {
   Context,
   EvaluableWorkflow,
   Executing,
+  Extractors,
   FileOptions,
   Flow,
   Invoked,
   Lanes,
   NotASetting,
+  Parsers,
   Retry,
   RunResult,
   Started,

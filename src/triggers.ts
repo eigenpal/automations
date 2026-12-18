@@ -116,7 +116,8 @@ export interface EmailTrigger<I = unknown> {
   aliases: EmailAlias[];
   /**
    * Map only the fields you need. Use `/attachments/0` for one file or `/attachments` for all.
-   * Without a mapping, use `emailInputSchema` for the whole message and its delivery metadata.
+   * Parsers and extractors default to `{ files: '/attachments' }`. For workflows and
+   * agents, use `emailInputSchema` without a mapping for the message and delivery metadata.
    */
   inputMapping?: EmailInputMapping<I>;
 }
@@ -211,7 +212,7 @@ export const triggersSchema = z.strictObject({
 
 /** Check `triggers` and fill in its defaults. `where` names the call for the error. */
 export function normalizeTriggers(
-  where: 'createWorkflow()' | 'createAgent()',
+  where: `${string}()`,
   triggers: unknown,
   inputFields?: ReturnType<typeof fieldsOf>
 ): NormalizedTriggers {

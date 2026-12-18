@@ -13,15 +13,22 @@ that first when you start a project or an automation.
 eigenpal.config.ts
 invoices/acme/workflow.ts      the workflow `acme`, in the folder `invoices`
 ops/triage/agent.ts            the agent `triage`, in the folder `ops`
+invoices/scans/parser.ts       the parser `scans`
+invoices/totals/extractor.ts   the extractor `totals`
+invoices/checks/queue.ts       the verification queue `checks`
 eigenpal-env.d.ts              written by `eigenpal check --fix`
 ```
 
 - Any `workflow.ts` is a workflow and any `agent.ts` an agent, in any folder, like Next.js routes.
+- To publish a parser, extractor or queue, call `createParser()` in `parser.ts`, `createExtractor()` in
+  `extractor.ts` or `createQueue()` in `queue.ts` and default-export the definition. Import shared settings
+  and schemas into that file. A file that only re-exports a definition from a helper can be skipped
+  during discovery. Check `automations` and `queues` in `eigenpal check --json` before releasing a refactor.
 - The folder that holds the file names it: `invoices/acme/workflow.ts` is the workflow named `acme`. The
   folders above it (`invoices`) are where it shows in EigenPal; `workflows/` and `agents/` are folders like any
   other. There is no name or id option: the folder is the name.
-- One folder holds one workflow or one agent, and a name is unique in the project, across workflows and
-  agents. A file at the root has no folder to name it and is an error.
+- One folder holds one definition, and a name is unique in the project, across workflows, agents, parsers,
+  extractors and queues. A file at the root has no folder to name it and is an error.
 - Automations may sit inside another one's folder. `node_modules`, dot folders and the top-level `legacy/`
   (versions the migration could not port) are never searched. Moving a folder keeps the automation;
   renaming it makes a new one.
@@ -30,13 +37,15 @@ A workflow file default-exports one chain:
 
 ```ts
 import { z } from 'zod';
-import { createWorkflow, file, minutes } from '@eigenpal/automations';
+import { createExtractor, createWorkflow, file, minutes } from '@eigenpal/automations';
 
 const Invoice = z.object({
   vendor: z.string(),
   total: z.number(),
   lines: z.array(z.object({ description: z.string(), amount: z.number() })),
 });
+
+const invoice = createExtractor({ schema: Invoice });
 
 export default createWorkflow({
   description: 'Read an invoice and have a person approve the big ones',
@@ -47,25 +56,20 @@ export default createWorkflow({
   outputSchema: z.object({ vendor: z.string(), total: z.number(), approved: z.boolean() }),
   stepTimeout: minutes(5),
 })
-  .step({ id: 'parse', type: 'ai.parse', input: ({ input }) => ({ file: input.file }) })
-  .step({
-    id: 'extract',
-    type: 'ai.extract',
-    input: ({ steps }) => ({ text: steps.parse.text, schema: Invoice }),
-  })
+  .extract({ id: 'extract', extractor: invoice, files: ({ input }) => [input.file] })
   .if({
     id: 'big',
-    when: ({ input, steps }) => steps.extract.total > input.limit,
+    when: ({ input, steps }) => steps.extract.data.total > input.limit,
     then: (flow) =>
       flow.step({
         id: 'approve',
         type: 'review',
-        input: ({ steps }) => ({ data: steps.extract, metadataFrom: 'ai.extract' as const }),
+        input: ({ steps }) => ({ data: steps.extract.data }),
       }),
   })
   .output(({ steps }) => ({
-    vendor: steps.extract.vendor,
-    total: (steps.approve ?? steps.extract).total,
+    vendor: (steps.approve ?? steps.extract.data).vendor,
+    total: (steps.approve ?? steps.extract.data).total,
     approved: steps.approve !== undefined,
   }));
 ```
@@ -192,6 +196,8 @@ step is still running.
 | `.forEach`  | `.forEach({ id, items, concurrency? (1), do: (flow, item, index) => ... })`               |
 | `.parallel` | `.parallel({ id, lanes: (parallel) => parallel.lane({ id, do }).lane({ id, do }) })`      |
 | `.invoke`   | `.invoke({ id, workflow \| agent, input, ... })`                                          |
+| `.parse`    | `.parse({ id, parser, files })`                                                           |
+| `.extract`  | `.extract({ id, extractor, files \| document })`                                          |
 | `.output`   | `.output(({ input, steps }) => value)` ends a workflow, a loop body or a lane             |
 
 A check in `.if`'s `when` does not narrow types in `then` (`input.file` stays `FileRef | undefined`). Write
@@ -243,6 +249,23 @@ starts with the rules of the API's `?version=`; when that release does not hold 
 `requestedVersion`, `resolvedVersion`, `resolvedVersionId` and `resolvedReleaseId`. Nothing about the other
 project is checked before the run: `eigenpal check` reads only how the target and the version are written.
 
+### `.parse` and `.extract`: parsers and extractors
+
+```ts
+import scans from '../scans/parser.ts';
+import totals from '../totals/extractor.ts';
+
+.parse({ id: 'read', parser: scans, files: ({ input }) => input.file })
+.extract({ id: 'totals', extractor: totals, files: ({ input }) => [input.file] })
+.extract({ id: 'receipt', extractor: 'finance/receipt@^2', files: ({ input }) => input.file })
+```
+
+`files` is one file or a list, read in the order given. A definition of this project (imported, or by its name)
+runs inline, its steps under `totals/`; one of another project is always pinned to a release and runs as a child
+run (`timeout` and `tags` are for it). Unlike `.invoke`, `steps.<id>` is the output itself: `steps.read.text`,
+`steps.totals.data`. To read once and extract several times, give `.extract` the `document` of a `.parse` step:
+`document: ({ steps }) => steps.read` (only for an extractor of this project).
+
 ### Step types of your own
 
 ```ts
@@ -273,6 +296,60 @@ Studio names its fields:
 .step({ id: 'euro', type: toEuro, input: ({ steps }) => ({ amount: steps.extract.total, currency: 'USD' }) })
 ```
 
+## Parsers and extractors
+
+Use `.parse` and `.extract` for new projects. Existing `ai.parse` and `ai.extract` steps remain available for legacy workflows.
+
+A parser says how files are read, an extractor what to pull out of them. Each runs on its own (Studio, the API,
+evaluations; the input is `{ files }`) and in workflows.
+
+```ts
+// invoices/totals/extractor.ts
+import { createExtractor, createParser, exactDiff, weightedScore } from '@eigenpal/automations';
+import { z } from 'zod';
+
+export default createExtractor({
+  description: 'The totals of an invoice',
+  parser: createParser({ policy: { imageReading: { order: ['vision'] } } }), // or imported from a parser.ts
+  schema: z.object({ total: z.number(), vatId: z.string().nullable() }),
+  instructions: 'Totals include VAT.',
+})
+  .defineEvaluator('total', exactDiff({ select: (data) => data.total }))
+  .defineEvalPass(weightedScore({ weights: { total: 1 }, threshold: 1 }));
+```
+
+`createParser()` takes the settings of `ai.parse` and `createExtractor()` those of `ai.extract`, without the file
+and the text; both take `triggers`, `retry`, `stepRetry`, `timeout`, `stepTimeout` and `enabled`. Left out, the parser
+is `createParser()`. A parser gives `text`, `pages`, `documents` and evidence references (`parsed` and
+`lineage` when available). An extractor gives `{ data, fields, documents, lineage }`.
+Use the returned `artifactId` and `sha256` to fetch large evidence from `GET /v1/runs/{id}/evidence`.
+
+`fields['/total']` holds the `confidence` and `source` (document, page, box, quote) of that value, by its JSON
+pointer in `data`, and is undefined for a value nothing is known about. Evaluators of an extractor compare `data`,
+so a dataset's expected output is the complete `data`. A definition that is a constant of another file, not a
+`parser.ts` or `extractor.ts` of its own, is private to the code that uses it.
+
+## Verification queues
+
+```ts
+// invoices/checks/queue.ts
+import { createQueue } from '@eigenpal/automations';
+import { z } from 'zod';
+
+export default createQueue({
+  instructions: 'Check the total against the last page.',
+  schema: z.object({ total: z.number() }),
+  selection: { mode: 'confidence', threshold: 'medium' },
+  webhook: 'erp-callback',
+});
+```
+
+A queue collects what people have to check: tasks of `review` steps
+(`input: ({ steps }) => ({ data: steps.totals.data, queue: 'checks' })`), of agents
+(`createAgent({ reviewQueue: 'checks' })`; the model never chooses the queue), of finished runs, and of any system over the
+API. It never runs, and a project may hold only queues. `webhook` is a logical name that each environment binds
+to an address; who submits and who reviews is set per environment in Studio. None of that goes in Git.
+
 ## Agents
 
 An agent is an `agent.ts` in a folder of its own; the folder names it, in Studio, the API and the run list.
@@ -291,7 +368,7 @@ export default createAgent({
 
 `model` is optional: left out, the organization's default model runs; set it to an id that `eigenpal models list`
 shows. Schemas are zod, or a JSON Schema in `jsonSchema<T>({ ... })`. The other options (`tools`, `files`,
-`maxTurns`, `timeout`, `maxCredits`, `triggers`, `enabled`) are in the package README. Evaluators chain after `createAgent(...)` as after a workflow's `.output(...)`.
+`maxTurns`, `timeout`, `maxCredits`, `reviewQueue`, `triggers`, `enabled`) are in the package README. Evaluators chain after `createAgent(...)` as after a workflow's `.output(...)`.
 
 ## Files
 
@@ -366,7 +443,8 @@ test('a big invoice is approved by a person', async () => {
 
 A service key is a step type, a step id or a step path (`lines[0].classify`); for `.invoke`, a step id or
 the target's name as `.invoke` writes it (`'invoice-archive'`, `'contract-reviewer'`,
-`'other-project/billing'`). A mock of an invoked workflow returns that workflow's output itself, as its
+`'other-project/billing'`), and the same for `.parse` and `.extract`, whose mock gives the definition's output
+(`totals: () => ({ data: { total: 12 } })`). A mock of an invoked workflow returns that workflow's output itself, as its
 `.output(...)` gives it (`'read-receipt': () => ({ vendor: 'Acme', total: 12 })`), not `{ output: ... }`: the
 step adds the files, and a later step reads it as `steps.<id>.output`. A mock of a workflow of this project that
 does not fit its output schema fails that `.invoke` step with the reason. Every platform step needs a service or a stored output, `review` included: without

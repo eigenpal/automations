@@ -1,5 +1,21 @@
 # @eigenpal/automations
 
+## 1.2.0
+
+### Minor Changes
+
+- e6afb61: Define reusable parsers, extractors and review queues in a Git project.
+  - Publish a parser with `createParser()` or an extractor with `createExtractor({ parser, schema })`. Run them directly in Studio, through the API or against a dataset. Extractors return typed `data`, field evidence keyed by JSON Pointer, source documents and a lineage reference. Use `.defineEvaluator(...)` to score the extracted data.
+  - Compose workflows with `.parse({ id, parser, files })` and `.extract({ id, extractor, files })`. Pass a previous parser result as `document` to reuse it. A local definition runs inline. A reference such as `finance/invoice@^2` starts a child run pinned to a release.
+  - Publish review instructions and a selection policy with `createQueue()`. Send a workflow review to a queue with `queue: 'invoice-checks'` or use `createAgent({ reviewQueue: 'invoice-checks' })`. The compiler checks queue names before release.
+
+  A project can contain just queues. Helper files remain private unless they export a definition as the default from its designated entry point.
+
+### Patch Changes
+
+- 01e7fb4: The EigenPal CLI and SDK READMEs now show the latest published versions and link directly to each package's documentation and license.
+- d3a95d4: Fixed `exactDiff` comparing only the fields that have a rule: with `select` returning `total` and `currency` and a rule on `total` alone, a wrong `currency` passed. Everything `select` returns is now compared and `rules` only set how, so evaluators with rules on some fields now compare all selected fields and may start failing; to restore the old scope add `$: { ignore: true }` to the rules (it leaves out everything the other rules do not name). An empty selected expected value is now an evaluator error even when `rules` are set; it used to score 0.
+
 ## 1.1.0
 
 ### Minor Changes

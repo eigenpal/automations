@@ -18,4 +18,5 @@ export {
   type StepRead,
   type StepResult,
 } from './workflow/engine.js';
+export { describeQueue, type QueueDefinition } from './workflow/queue.js';
 export { STEP_REGISTRY, type StepRegistryEntry } from './workflow/registry.generated.js';

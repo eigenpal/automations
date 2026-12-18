@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 import { NotDeterministicError, SelectorError, StepFailedError, Suspend } from './errors.js';
-import type { Body, Head, InvokeNode, Node, Retry, StepNode } from './nodes.js';
+import type { Body, DocumentKind, Head, InvokeNode, Node, Retry, StepNode } from './nodes.js';
 
 // ------------------------------------------------------------------ protocol
 /** One step path the selector of a step read, `whole` when that step's output object was passed on unchanged. */
@@ -38,6 +38,14 @@ export interface StepCall {
    * invoked inline, that workflow's own. Left out when it sets none.
    */
   defaultModel?: string;
+  /**
+   * The step belongs to a parser or an extractor: `ai.parse` is given `files` (a list, in order) instead of
+   * `file`, `ai.extract` is given `document` (a parsed document) instead of `text`, and both answer with the
+   * document output (`ParsedResult`, `Extraction`). Absent on every other step.
+   */
+  documentOutput?: true;
+  /** The enclosing definition. An extractor's private parse is part of the extractor. */
+  documentKind?: DocumentKind;
 }
 /** A request to start (or look up) a separate run of another workflow or of an agent. The host answers like a step. */
 export interface InvokeCall {
@@ -59,6 +67,8 @@ export interface InvokeCall {
   tags: string[];
   maxTurns?: number;
   idempotencyKey: string;
+  /** `.parse` / `.extract`: what the target must be. The host refuses a target of another kind. */
+  documentKind?: DocumentKind;
   /**
    * The target was picked at run time by a selector (`workflow: ({ input }) => ...`), not written in the step.
    * Whoever supplies the run's data may have chosen it, so the host never lends it the author's access.
@@ -824,6 +834,9 @@ export async function execute(
             env: names,
             ...(timeout !== undefined ? { timeout } : {}),
             ...(frame.head.model ? { defaultModel: frame.head.model } : {}),
+            ...(node.documentOutput
+              ? { documentOutput: true as const, documentKind: frame.head.document?.kind }
+              : {}),
           };
           result = await host.execute(call);
         }
@@ -950,9 +963,7 @@ export async function execute(
     const mocked =
       mode === 'inline' && host.answersInvoke?.({ path, id: node.id, target: label }) === true;
     if (mode === 'inline' && !mocked) {
-      const child =
-        workflowsByName.get(label) ??
-        (isWorkflow(node.workflow) && nameOf(node.workflow) === label ? node.workflow : undefined);
+      const child = localTarget(node, label, path);
       if (!child)
         throw new NotDeterministicError(
           `${path}: an earlier session started "${label}" inline, and this version of the project does not have that workflow.`
@@ -999,10 +1010,12 @@ export async function execute(
       }
       const prefix = `${path}/`;
       const output = deepFreeze(
-        invoked(
-          value,
-          produced.filter((p) => p.path.startsWith(prefix)).flatMap((p) => p.files)
-        )
+        node.document
+          ? value
+          : invoked(
+              value,
+              produced.filter((p) => p.path.startsWith(prefix)).flatMap((p) => p.files)
+            )
       );
       await emit({ kind: 'step.completed', path, type: 'invoke', attempt: 1, output });
       return output;
@@ -1018,13 +1031,7 @@ export async function execute(
     const pin = splitPin(label);
     // A child run (or a test's mock) of a workflow of this project gets the input checked here, as an inline run
     // does: the platform checks it before it starts the child, so a test must not pass what the platform refuses.
-    const own =
-      agent || pin.version !== undefined
-        ? undefined
-        : (workflowsByName.get(label) ??
-          (isWorkflow(node.workflow) && nameOf(node.workflow) === label
-            ? node.workflow
-            : undefined));
+    const own = agent || pin.version !== undefined ? undefined : localTarget(node, label, path);
     const fits = own?.head.inputSchema.safeParse(given);
     if (fits && !fits.success)
       throw new StepFailedError(
@@ -1050,6 +1057,7 @@ export async function execute(
             : [String(tags)],
       ...(node.maxTurns !== undefined ? { maxTurns: node.maxTurns } : {}),
       idempotencyKey: `${runId}:${path}`,
+      ...(node.document ? { documentKind: node.document.kind } : {}),
       ...(typeof node.workflow === 'function' ? { pickedAtRunTime: true } : {}),
     };
     await emit({ kind: 'step.started', path, type: 'invoke', attempt: used + 1 });
@@ -1082,10 +1090,7 @@ export async function execute(
     // step adds the files). Dogfood R6 #38: a mock returning `{ output }` failed a later step with a long
     // schema error about that step's input, never naming the mock.
     if (mocked && call.wait) {
-      const child =
-        workflowsByName.get(label) ??
-        (isWorkflow(node.workflow) && nameOf(node.workflow) === label ? node.workflow : undefined);
-      const schema = child?.head.outputSchema;
+      const schema = localTarget(node, label, path)?.head.outputSchema;
       const given = (result.output as { output?: unknown } | null)?.output;
       const checked = schema?.safeParse(given);
       if (checked && !checked.success) {
@@ -1100,14 +1105,12 @@ export async function execute(
         throw new StepFailedError(path, message);
       }
     }
-    await emit({
-      kind: 'step.completed',
-      path,
-      type: 'invoke',
-      attempt: used + 1,
-      output: result.output,
-    });
-    return deepFreeze(result.output);
+    // A child run answers `{ output, files }`; a parsed or extracted document is the output itself.
+    const output = node.document
+      ? documentOutput(node, label, path, (result.output as { output?: unknown } | null)?.output)
+      : result.output;
+    await emit({ kind: 'step.completed', path, type: 'invoke', attempt: used + 1, output });
+    return deepFreeze(output);
   }
 
   /** Run the nodes of a body in order, adding their outputs to `scope`. Returns the value of the body. */
@@ -1270,6 +1273,39 @@ export async function execute(
 }
 
 /**
+ * The code an inline invoke runs: the workflow of this project `label` names. A parser or an extractor that
+ * is no file of its own (a constant, a helper's export) has no name, so the step's own reference is it.
+ */
+function localTarget(node: InvokeNode, label: string, path: string): EngineWorkflow | undefined {
+  const own = isWorkflow(node.workflow) ? node.workflow : undefined;
+  const child =
+    workflowsByName.get(label) ??
+    (own && (nameOf(own) ?? (node.document && privateLabel(node.document.kind))) === label
+      ? own
+      : undefined);
+  if (!child || !node.document) return child;
+  const { kind, from } = node.document;
+  if (child.head.document?.kind !== kind)
+    throw new StepFailedError(path, `"${label}" is not ${withArticle(kind)} of this project.`);
+  return from === 'document' ? child.head.document.fromDocument : child;
+}
+/** What a child run (or a test's mock) of a parser or an extractor gave, with what it may leave out filled in. */
+function documentOutput(node: InvokeNode, label: string, path: string, output: unknown): unknown {
+  const schema = localTarget(node, label, path)?.head.outputSchema;
+  if (schema) return schema.parse(output);
+  const key = node.document!.kind === 'parser' ? 'text' : 'data';
+  if (output && typeof output === 'object' && Object.hasOwn(output, key)) return output;
+  throw new StepFailedError(
+    path,
+    `"${label}" did not give what ${withArticle(node.document!.kind)} gives: an object with ${key}.`
+  );
+}
+export const withArticle = (kind: DocumentKind) =>
+  kind === 'parser' ? 'a parser' : 'an extractor';
+/** What a run records for a parser or an extractor without a name; no folder can be called this. */
+export const privateLabel = (kind: DocumentKind) => `(private ${kind})`;
+
+/**
  * What an invoke target is: a workflow of this project (its code is here), a workflow named by name, or an agent.
  * `label` is what the run records: the name, with `@<version>` when the call is pinned.
  */
@@ -1295,7 +1331,7 @@ function resolveTarget(
   }
   const t = picked;
   if (isWorkflow(t)) {
-    const id = nameOf(t);
+    const id = nameOf(t) ?? (node.document ? privateLabel(node.document.kind) : undefined);
     if (!id)
       throw new StepFailedError(
         where,

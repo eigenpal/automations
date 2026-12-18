@@ -41,6 +41,8 @@ export interface StepNode {
   custom?: CustomStep;
   input?: unknown;
   execute?: Fn;
+  /** A step of a document definition: the host answers with the document envelope (`StepCall.documentOutput`). */
+  documentOutput?: true;
   retry?: Retry;
   timeout?: number;
   env?: readonly string[];
@@ -87,12 +89,28 @@ export interface InvokeNode {
   tags?: unknown;
   maxTurns?: number;
   input?: unknown;
+  /**
+   * `.parse` and `.extract`: what `workflow` must be, and what the step hands it. The step's value is the
+   * definition's output itself, without the `{ output, files }` an `.invoke` gives.
+   */
+  document?: { kind: DocumentKind; from: 'files' | 'document' };
   description?: string;
 }
 export type Node = StepNode | BranchNode | ForEachNode | ParallelNode | InvokeNode;
 
+export type DocumentKind = 'parser' | 'extractor';
+/** What makes a workflow a parser or an extractor. Inside it is a workflow like any other. */
+export interface DocumentHead {
+  kind: DocumentKind;
+  /** A parser: its `ai.parse` settings, for the extractors that reuse it. */
+  settings?: Readonly<Record<string, unknown>>;
+  /** An extractor: how it runs on a document that is already parsed. */
+  fromDocument?: { kind: 'workflow'; head: Head; body: Body };
+}
+
 /** The options of `createWorkflow({...})` the engine needs. */
 export interface Head {
+  document?: DocumentHead;
   description?: string;
   /** What parses the input: the zod object, or the zod type a hand-written JSON Schema makes. */
   inputSchema: z.ZodType;

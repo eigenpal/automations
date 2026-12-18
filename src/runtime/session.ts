@@ -57,7 +57,7 @@ export async function runSession(
     if ((wf as { kind?: string })?.kind !== 'workflow')
       return send({
         t: 'failed',
-        error: `workflows/${id}/workflow.ts has no default export made by createWorkflow({...})...output(...).`,
+        error: `"${id}" has no default export made by createWorkflow({...})...output(...), createParser({...}) or createExtractor({...}).`,
       });
   // What the sandbox gives the project's code, for the host to verify: the names only, never the values.
   // eslint-disable-next-line no-process-env

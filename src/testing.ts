@@ -6,21 +6,30 @@ import { findAutomations } from './discovery.js';
 import type { BuiltWorkflow } from './workflow/core.js';
 import { identify, type Host, type InvokeCall, type StepCall } from './workflow/engine.js';
 import { DefinitionError, StepFailedError } from './workflow/errors.js';
-import type { RunResult, Workflow, Workflows } from './workflow/types.js';
+import type { Extractors, Parsers, RunResult, Workflow, Workflows } from './workflow/types.js';
 
+type ProjectWorkflows = Workflows & Parsers & Extractors;
 export interface LoadedProject {
   /**
-   * Every workflow of the project (a `workflow.ts` in a folder of its own, anywhere), by name. Typed by
+   * Every workflow, parser and extractor of the project (a `workflow.ts`, `parser.ts` or `extractor.ts` in a
+   * folder of its own, anywhere), by name. Typed by
    * `eigenpal-env.d.ts` (`eigenpal check --fix`) once it lists the project's workflows, so a test reads typed inputs
    * and outputs.
    */
-  workflows: keyof Workflows extends never
+  workflows: keyof ProjectWorkflows extends never
     ? // oxlint-disable-next-line typescript/no-explicit-any -- an untyped project holds workflows of any shape
       Record<string, Workflow<any, any, any, any>>
-    : Workflows;
+    : ProjectWorkflows;
   /** Every agent of the project (an `agent.ts` in a folder of its own), by name. */
   agents: Record<string, unknown>;
 }
+
+const DEFAULT_EXPORTS = {
+  workflow: 'createWorkflow({...})...output(...)',
+  agent: 'createAgent({...})',
+  parser: 'createParser({...})',
+  extractor: 'createExtractor({...})',
+};
 
 /** The files of the project at `base`, project-relative, without node_modules and dot folders. */
 async function listProject(base: string): Promise<string[]> {
@@ -39,7 +48,7 @@ async function listProject(base: string): Promise<string[]> {
 }
 
 /**
- * Load a project: import every `workflow.ts` and `agent.ts` the platform's build finds, once, and give each
+ * Load a project: import every workflow, parser, extractor and agent the platform's build finds, once, and give each
  * its name (its folder's name), so that `.invoke` can name them. `root` is the project folder (the one with
  * `eigenpal.config.ts`).
  */
@@ -49,22 +58,27 @@ export async function loadProject(root = '.'): Promise<LoadedProject> {
   await (await import('./project-files.js')).registerProjectLoaders(resolve(root));
   const { pathToFileURL } = await import('node:url');
   const base = resolve(root);
-  const found = findAutomations(await listProject(base));
+  const { readFileSync } = await import('node:fs');
+  const found = findAutomations(await listProject(base), (path) =>
+    readFileSync(join(base, path), 'utf8')
+  );
   if (found.problems.length) throw new DefinitionError(found.problems.join('\n'));
   const workflows: Record<string, BuiltWorkflow> = {};
   const agents: Record<string, object> = {};
   for (const automation of found.automations) {
+    // A queue never runs; a test sends its review steps' tasks to a pretend 'review' service.
+    if (automation.kind === 'queue') continue;
     const loaded = (
       (await import(pathToFileURL(join(base, automation.entry)).href)) as {
-        default?: { kind?: string };
+        default?: { kind?: string; documentKind?: string };
       }
     ).default;
-    if (loaded?.kind !== automation.kind)
+    if ((loaded?.documentKind ?? loaded?.kind) !== automation.kind)
       throw new DefinitionError(
-        `${automation.entry} must default-export ${automation.kind === 'workflow' ? 'createWorkflow({...})...output(...)' : 'createAgent({...})'}.`
+        `${automation.entry} must default-export ${DEFAULT_EXPORTS[automation.kind]}.`
       );
-    if (automation.kind === 'workflow') workflows[automation.name] = loaded as BuiltWorkflow;
-    else agents[automation.name] = loaded;
+    if (automation.kind !== 'agent') workflows[automation.name] = loaded as BuiltWorkflow;
+    else agents[automation.name] = loaded!;
   }
   identify(workflows, agents);
   return { workflows: workflows as never, agents };

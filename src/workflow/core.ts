@@ -33,18 +33,30 @@ import {
   jsonSchemaOf,
   nameOf,
   notAVersion,
+  privateLabel,
   SAME_PROJECT_AGENT_PIN,
   SAME_PROJECT_PIN,
   splitPin,
   toJsonSchema,
   VERSION_HINT,
   wire,
+  withArticle,
   workflowByName,
   type EngineOptions,
   type RunResult,
 } from './engine.js';
 import { DefinitionError } from './errors.js';
-import type { Body, CaseNode, CustomStep, Fn, Head, Node, Retry, StepNode } from './nodes.js';
+import type {
+  Body,
+  CaseNode,
+  CustomStep,
+  DocumentKind,
+  Fn,
+  Head,
+  Node,
+  Retry,
+  StepNode,
+} from './nodes.js';
 import { isPreviewing, previewSelector, standIn } from './selector-preview.js';
 
 // ------------------------------------------------- what the manifest holds
@@ -65,6 +77,8 @@ export interface OutlineNode {
   /** invoke: the release the target is pinned to (an exact version, a range, a commit or `live`), as written. */
   version?: string;
   mode?: 'inline' | 'child';
+  /** `.parse` and `.extract` (kind `invoke`): what the target is. The step's output is the target's, unwrapped. */
+  document?: DocumentKind;
   retry?: Retry;
   timeout?: number;
   concurrency?: number;
@@ -89,6 +103,8 @@ export interface OutlineNode {
 export interface Manifest {
   /** The workflow's name: its folder's name, when the project was loaded (`identify`, `loadProject`). */
   name?: string;
+  /** A parser or an extractor (`createParser`, `createExtractor`). Absent: a workflow. */
+  documentKind?: DocumentKind;
   description?: string;
   /** JSON Schema of the input. */
   inputSchema: unknown;
@@ -121,6 +137,7 @@ export interface Manifest {
 }
 export interface BuiltWorkflow {
   kind: 'workflow';
+  readonly documentKind?: DocumentKind;
   head: Head;
   body: Body;
   /** The registered evaluators and, once closed, the pass rule; callbacks included. Absent without evaluators. */
@@ -145,7 +162,7 @@ function targetLabel(n: Extract<Node, { kind: 'invoke' }>): string {
     return typeof n.agent === 'string' ? n.agent : (agentName(n.agent) ?? '(an agent)');
   const t = n.workflow;
   return isWorkflow(t)
-    ? (nameOf(t) ?? '(a workflow of this project)')
+    ? (nameOf(t) ?? (n.document ? privateLabel(n.document.kind) : '(a workflow of this project)'))
     : typeof t === 'string'
       ? t
       : '(chosen at run time)';
@@ -184,6 +201,7 @@ function invokeOutputSchema(n: Extract<Node, { kind: 'invoke' }>): { outputSchem
       : undefined;
   const schema = target?.head.outputSchema;
   if (!schema) return {};
+  if (target.head.rawOutput) return { outputSchema: jsonSchemaOf(target.head.rawOutput) };
   try {
     return { outputSchema: toJsonSchema(schema) };
   } catch {
@@ -233,7 +251,14 @@ function outputFieldsOf(b: Body): { outputFields?: Record<string, string> } {
 }
 function outline(b: Body): OutlineNode[] {
   return b.nodes.map((n): OutlineNode => {
-    if (n.kind === 'invoke')
+    if (n.kind === 'invoke') {
+      // A private definition has no manifest of its own for the compiler to check.
+      const own =
+        n.document && isWorkflow(n.workflow) && !nameOf(n.workflow)
+          ? n.document.from === 'document'
+            ? n.workflow.head.document?.fromDocument
+            : n.workflow
+          : undefined;
       return {
         id: n.id,
         kind: 'invoke',
@@ -241,9 +266,12 @@ function outline(b: Body): OutlineNode[] {
         target: targetLabel(n),
         ...(n.version !== undefined ? { version: n.version } : {}),
         mode: n.agent !== undefined || n.version !== undefined ? 'child' : (n.mode ?? 'inline'),
+        ...(n.document ? { document: n.document.kind } : {}),
         ...(n.timeout !== undefined ? { timeout: n.timeout } : {}),
         ...invokeOutputSchema(n),
+        ...(own ? { groups: [{ label: targetLabel(n), nodes: outline(own.body) }] } : {}),
       };
+    }
     if (n.kind === 'step') {
       const settings = n.type === 'code' && !n.custom ? undefined : plain(n.input);
       return {
@@ -347,7 +375,7 @@ function definitionError<T>(fn: () => T): T {
   }
 }
 
-function finish(
+export function finish(
   head: Head,
   body: Body,
   evaluation: EvaluationState = EMPTY_EVALUATION
@@ -355,6 +383,7 @@ function finish(
   const names = Object.keys(evaluation.evaluators);
   const built: BuiltWorkflow = {
     kind: 'workflow',
+    ...(head.document ? { documentKind: head.document.kind } : {}),
     head,
     body,
     ...(names.length ? { evaluation } : {}),
@@ -366,6 +395,7 @@ function finish(
         );
       return {
         ...(name ? { name } : {}),
+        ...(head.document ? { documentKind: head.document.kind } : {}),
         ...describeField(head.description),
         inputSchema: head.rawInput
           ? jsonSchemaOf(head.rawInput)
@@ -589,6 +619,21 @@ export interface InvokeDef {
   input?: unknown;
   description?: string;
 }
+/** What `.parse()` and `.extract()` take. */
+const DOCUMENT_CALL_OPTIONS = {
+  parser: ['id', 'parser', 'files', 'timeout', 'tags', 'description'],
+  extractor: ['id', 'extractor', 'files', 'document', 'timeout', 'tags', 'description'],
+} as const;
+export interface DocumentCallDef {
+  id: string;
+  parser?: unknown;
+  extractor?: unknown;
+  files?: unknown;
+  document?: unknown;
+  timeout?: number;
+  tags?: unknown;
+  description?: string;
+}
 export interface BuiltFlow {
   kind: 'flow';
   nodes: readonly Node[];
@@ -603,6 +648,8 @@ export interface BuiltFlow {
     description?: string;
   }): BuiltFlow;
   invoke(d: InvokeDef): BuiltFlow;
+  parse(d: DocumentCallDef): BuiltFlow;
+  extract(d: DocumentCallDef): BuiltFlow;
   parallel(d: { id: string; lanes: Fn; description?: string }): BuiltFlow;
   output(pick: Fn): BuiltWorkflow;
 }
@@ -658,6 +705,77 @@ function makeFlow(shared: Shared, nodes: readonly Node[]): BuiltFlow {
   };
   const arm = (f: unknown, where: string, mayPick = false) =>
     bodyOf(fn(f, where)(makeFlow(shared, []) as never), where, mayPick);
+  /** `.parse` and `.extract`: an invoke of a parser or an extractor, inline here or pinned in another project. */
+  const documentCall = (kind: DocumentKind, d: DocumentCallDef): BuiltFlow => {
+    const method = kind === 'parser' ? 'parse' : 'extract';
+    const id = take(shared, d?.id, kind === 'parser' ? 'Parse' : 'Extract');
+    const where = `.${method}({ id: '${id}' })`;
+    for (const key of Object.keys(d))
+      if (!(DOCUMENT_CALL_OPTIONS[kind] as readonly string[]).includes(key))
+        throw new DefinitionError(
+          `${where}: ${key} is not an option. The options are ${DOCUMENT_CALL_OPTIONS[kind].join(', ')}.`
+        );
+    const given = d[kind];
+    const example = `import invoice from '../invoice/${kind}.ts', its name ('invoice'), or 'other-project/invoice@^2'`;
+    const split = typeof given === 'string' ? splitPin(given) : undefined;
+    if (split) {
+      if (!/^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)?$/.test(split.target))
+        throw new DefinitionError(`${where}: ${kind} is ${example}; got "${given}".`);
+      const elsewhere = split.target.includes('/');
+      if (!elsewhere && split.version !== undefined)
+        throw new DefinitionError(
+          `${where}: ${withArticle(kind)} of this project always runs this commit's version. Remove the @version.`
+        );
+      if (elsewhere && split.version === undefined)
+        throw new DefinitionError(
+          `${where}: "${given}" is in another project: pin a release, '${given}@^2' (${VERSION_HINT}).`
+        );
+      if (split.version !== undefined && !isVersionSelector(split.version))
+        throw new DefinitionError(`${where}: ${notAVersion(split.version)}`);
+    } else if (!isWorkflow(given) || given.head.document?.kind !== kind)
+      throw new DefinitionError(
+        `${where}: ${kind} is ${withArticle(kind)} made with ${kind === 'parser' ? 'createParser' : 'createExtractor'}() (${example}).`
+      );
+    const child = split?.version !== undefined;
+    if ((d.files === undefined) === (d.document === undefined))
+      throw new DefinitionError(
+        kind === 'parser'
+          ? `${where} needs files: a file, or a list of files in page order.`
+          : `${where} needs exactly one of files (read and extract) and document (the output of a .parse step).`
+      );
+    const from = d.files !== undefined ? ('files' as const) : ('document' as const);
+    if (child && from === 'document')
+      throw new DefinitionError(
+        `${where}: an extractor of another project reads the files itself, in a run of its own. Give it files.`
+      );
+    if (!child)
+      refuse(
+        d as never,
+        ['timeout', 'tags'],
+        where,
+        `They are for ${withArticle(kind)} of another project, which runs as a child run.`
+      );
+    const timeout = checkTimeout(d.timeout, where, { max: MAX_RUN_TIMEOUT_MS });
+    const picked = d[from];
+    return add({
+      kind: 'invoke',
+      id,
+      workflow: split ? split.target : given,
+      ...(split?.version !== undefined ? { version: split.version } : {}),
+      mode: child ? 'child' : 'inline',
+      document: { kind, from },
+      ...(timeout !== undefined ? { timeout } : {}),
+      ...(d.tags !== undefined ? { tags: d.tags } : {}),
+      ...(d.description !== undefined
+        ? { description: checkDescription(d.description, where) }
+        : {}),
+      input: (ctx: unknown) => {
+        const value = typeof picked === 'function' ? picked(ctx) : picked;
+        if (from === 'document') return { document: value };
+        return { files: Array.isArray(value) ? value : [value] };
+      },
+    });
+  };
   const flow: BuiltFlow = {
     kind: 'flow',
     nodes,
@@ -974,6 +1092,8 @@ function makeFlow(shared: Shared, nodes: readonly Node[]): BuiltFlow {
         input: d.input,
       });
     },
+    parse: (d) => documentCall('parser', d),
+    extract: (d) => documentCall('extractor', d),
     // .parallel({ id, lanes: (p) => p.lane({ id, do }).lane({ id, do }) })
     parallel(d) {
       const id = take(shared, d?.id, 'Parallel');
@@ -1031,54 +1151,52 @@ const HEAD_OPTIONS = [
   'enabled',
 ];
 
-/** The checked options of `createWorkflow({...})`. */
-export function checkHead(o: Record<string, unknown>): Head {
+/** The checked options of `${fn}({...})`. */
+export function checkHead(o: Record<string, unknown>, fn = 'createWorkflow'): Head {
   if (!o || typeof o !== 'object')
-    throw new DefinitionError(
-      'createWorkflow() takes an options object: createWorkflow({ inputSchema, ... }).'
-    );
+    throw new DefinitionError(`${fn}() takes an options object: ${fn}({ ... }).`);
   if (o.evaluation !== undefined)
     throw new DefinitionError(
-      'createWorkflow({ evaluation }) is not an option. Chain evaluators after .output(...), as an agent does: .defineEvaluator(name, exactDiff({ ... })).defineEvalPass(weightedScore({ ... })).'
+      `${fn}({ evaluation }) is not an option. Chain evaluators after .output(...), as an agent does: .defineEvaluator(name, exactDiff({ ... })).defineEvalPass(weightedScore({ ... })).`
     );
   for (const k of ['id', 'version', 'triggerMethods', 'name', 'kind'])
     if (o[k] !== undefined)
       throw new DefinitionError(
-        `createWorkflow({ ${k} }) is not an option. The folder names the workflow and the commit is its version; triggers go in triggers.`
+        `${fn}({ ${k} }) is not an option. The folder names the workflow and the commit is its version; triggers go in triggers.`
       );
   for (const k of Object.keys(o))
     if (o[k] !== undefined && !HEAD_OPTIONS.includes(k))
       throw new DefinitionError(
-        `createWorkflow({ ${k} }) is not an option. The options are ${HEAD_OPTIONS.join(', ')}.`
+        `${fn}({ ${k} }) is not an option. The options are ${HEAD_OPTIONS.join(', ')}.`
       );
   if (o.inputSchema === undefined)
     throw new DefinitionError(
-      'createWorkflow({ inputSchema }) is required: a zod object, inputSchema: z.object({ ... }), or jsonSchema({ ... }).'
+      `${fn}({ inputSchema }) is required: a zod object, inputSchema: z.object({ ... }), or jsonSchema({ ... }).`
     );
-  const input = checkSchema(o.inputSchema, 'createWorkflow({ inputSchema })');
+  const input = checkSchema(o.inputSchema, `${fn}({ inputSchema })`);
   const output =
     o.outputSchema === undefined
       ? undefined
-      : checkSchema(o.outputSchema, 'createWorkflow({ outputSchema })');
+      : checkSchema(o.outputSchema, `${fn}({ outputSchema })`);
   if (o.model !== undefined && typeof o.model !== 'string')
     throw new DefinitionError(
-      'createWorkflow({ model }) is a provider id, for example "openai/gpt-6-luna".'
+      `${fn}({ model }) is a provider id, for example "openai/gpt-6-luna".`
     );
   if (o.enabled !== undefined && typeof o.enabled !== 'boolean')
-    throw new DefinitionError('createWorkflow({ enabled }) is true or false.');
-  const retry = checkRetry(o.retry, 'createWorkflow()');
-  const stepRetry = checkRetry(o.stepRetry, 'createWorkflow()', 'stepRetry');
-  const timeout = checkTimeout(o.timeout, 'createWorkflow()', { max: MAX_RUN_TIMEOUT_MS });
-  const stepTimeout = checkTimeout(o.stepTimeout, 'createWorkflow()', { option: 'stepTimeout' });
+    throw new DefinitionError(`${fn}({ enabled }) is true or false.`);
+  const retry = checkRetry(o.retry, `${fn}()`);
+  const stepRetry = checkRetry(o.stepRetry, `${fn}()`, 'stepRetry');
+  const timeout = checkTimeout(o.timeout, `${fn}()`, { max: MAX_RUN_TIMEOUT_MS });
+  const stepTimeout = checkTimeout(o.stepTimeout, `${fn}()`, { option: 'stepTimeout' });
   return {
     inputSchema: input.parser,
     ...(input.raw ? { rawInput: input.raw } : {}),
     ...(o.description !== undefined
-      ? { description: checkDescription(o.description, 'createWorkflow()') }
+      ? { description: checkDescription(o.description, `${fn}()`) }
       : {}),
     ...(output ? { outputSchema: output.parser } : {}),
     ...(output?.raw ? { rawOutput: output.raw } : {}),
-    triggers: normalizeTriggers('createWorkflow()', o.triggers, fieldsOf(o.inputSchema)),
+    triggers: normalizeTriggers(`${fn}()`, o.triggers, fieldsOf(o.inputSchema)),
     ...(retry !== undefined ? { retry } : {}),
     ...(stepRetry !== undefined ? { stepRetry } : {}),
     ...(timeout !== undefined ? { timeout } : {}),

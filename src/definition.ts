@@ -78,6 +78,12 @@ export interface AgentConfig {
    * as a request its shell sent, is not undone and may happen again. Left out: never.
    */
   retry?: Retry;
+  /**
+   * The queue people check this agent's reviews in: the name of a folder of this project that holds a `queue.ts`
+   * (`reviewQueue: 'invoice-checks'`). Fixed here, so the model never chooses it. Left out: the agent's own
+   * reviews, in no queue.
+   */
+  reviewQueue?: string;
   /** false switches the agent off without deleting its folder. Default true. */
   enabled?: boolean;
 }

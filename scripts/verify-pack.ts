@@ -40,11 +40,16 @@ try {
   const destination = join(temporary, 'node_modules/@eigenpal/automations');
   mkdirSync(destination, { recursive: true });
   run(['tar', '-xzf', join(temporary, pack.filename), '--strip-components=1', '-C', destination]);
-  symlinkSync(
-    dirname(fileURLToPath(import.meta.resolve('zod/package.json'))),
-    join(temporary, 'node_modules/zod'),
-    'dir'
-  );
+  // The testing entry point reads TypeScript definition files. Resolve its
+  // declared parser in the isolated consumer without installing from npm.
+  const manifest = JSON.parse(readFileSync(join(destination, 'package.json'), 'utf8'));
+  if (Object.keys(manifest.dependencies ?? {}).join() !== '@babel/parser')
+    throw new Error('Expected only the definition parser as a runtime dependency.');
+  for (const name of ['zod', '@babel/parser']) {
+    const target = join(temporary, 'node_modules', name);
+    mkdirSync(dirname(target), { recursive: true });
+    symlinkSync(dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`))), target, 'dir');
+  }
   writeFileSync(join(temporary, 'package.json'), JSON.stringify({ type: 'module' }));
   writeFileSync(
     join(temporary, 'consumer.ts'),
@@ -95,7 +100,7 @@ compileAgent(completed);
 completed.defineEvaluator('extra',()=>1);
 // @ts-expect-error filesystem composition must not reopen pass registration
 completed.defineEvalPass(()=>true);
-import { createStep, createWorkflow, days, emailInputSchema, file, type EmailInput, type EmailInputMapping } from '@eigenpal/automations';
+import { createParser, createExtractor, createQueue, createStep, createWorkflow, days, emailInputSchema, file, type EmailInput, type EmailInputMapping } from '@eigenpal/automations';
 const aliases = [{address:'intake',allowlist:['*@example.com']}];
 const mail = createAgent({inputSchema:emailInputSchema,triggers:{email:{aliases}}});
 const readSubject = (input:InferInput<typeof mail>):EmailInput['email']['subject'] => input.email.subject;
@@ -104,6 +109,13 @@ const inputMapping = {invoice:'/attachments/0',subject:{pointer:'/email/subject'
 createWorkflow({inputSchema:invoiceInput,triggers:{email:{aliases,inputMapping}}}).output(({input})=>input.invoice.fileId);
 // @ts-expect-error a metadata entry is not a file
 createAgent({inputSchema:z.object({invoice:file()}),triggers:{email:{aliases,inputMapping:{invoice:'/email/attachments/0'}}}});
+const read = createParser();
+const totals = createExtractor({parser: read, schema: z.object({total:z.number()})});
+createQueue({schema: z.object({total:z.number()}), selection:{mode:'all'}});
+createWorkflow({inputSchema:z.object({file:file()})})
+  .parse({id:'pages',parser:read,files:({input})=>input.file})
+  .extract({id:'invoice',extractor:totals,document:({steps})=>steps.pages})
+  .output(({steps})=>({total:steps.invoice.data.total.toFixed(2)}));
 import { chunkText } from '@eigenpal/automations/helpers';
 import { mockServices, runWorkflow } from '@eigenpal/automations/testing';
 const Invoice = z.object({ vendor: z.string(), total: z.number() });
@@ -213,9 +225,6 @@ assert.equal(style, '# Style\\n');
 `
   );
   run(['node', '--import', '@eigenpal/automations/register', 'files.mjs'], temporary);
-  const manifest = JSON.parse(readFileSync(join(destination, 'package.json'), 'utf8'));
-  if (manifest.dependencies)
-    throw new Error('Authoring package must not depend on platform packages');
   console.log('Packed package: Node ESM imports and standalone TypeScript consumer passed');
 } finally {
   rmSync(temporary, { recursive: true, force: true });

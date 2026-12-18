@@ -97,6 +97,8 @@ export interface StepInputs {
     };
     /** Free-form guidance shown above the review workspace */
     instructions?: Text;
+    /** The verification queue of this project the task goes to, by name (the folder of its queue.ts). Its schema, selection and instructions apply where the step sets none. */
+    queue?: string;
   };
   /** Wait without holding a worker: for a duration, or until a time. */
   wait:
@@ -610,6 +612,7 @@ export const STEP_REGISTRY: Readonly<Record<string, StepRegistryEntry>> = {
       'selection',
       'files',
       'instructions',
+      'queue',
     ],
     nested: {
       files: ['includeRunInputs', 'attachments'],

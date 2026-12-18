@@ -1,8 +1,22 @@
-# @eigenpal/automations
+<p align="center">
+  <a href="https://www.eigenpal.com">
+    <img src="https://raw.githubusercontent.com/eigenpal/cli/main/readme-logo.svg" alt="EigenPal" width="320" height="90" />
+  </a>
+</p>
 
-The TypeScript SDK for EigenPal workflows and agents. A project is a Git repository: every `workflow.ts` is a
-workflow and every `agent.ts` an agent, named after the folder that holds it. EigenPal builds the project when you
-push, runs it, evaluates it against its datasets and releases it as a whole.
+<p align="center">
+  <a href="https://www.npmjs.com/package/@eigenpal/automations"><img src="https://img.shields.io/npm/v/@eigenpal/automations?style=flat-square&color=1E8E1E" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/@eigenpal/automations"><img src="https://img.shields.io/npm/dm/@eigenpal/automations?style=flat-square&color=1E8E1E" alt="Monthly npm downloads" /></a>
+  <a href="https://github.com/eigenpal/automations/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1E8E1E?style=flat-square&color=1E8E1E" alt="Apache 2.0 license" /></a>
+  <a href="https://docs.eigenpal.com/sdks/automations"><img src="https://img.shields.io/badge/Docs-1E8E1E?style=flat-square&color=1E8E1E" alt="Automations SDK documentation" /></a>
+</p>
+
+# EigenPal Automations SDK
+
+Define workflows, agents, parsers, extractors and Verification queues in TypeScript.
+EigenPal builds the Git project when you push. A definition takes its name from
+its folder. Release the project as a whole and evaluate its runnable definitions
+against their own datasets.
 
 ```sh
 npm install -g @eigenpal/cli
@@ -18,23 +32,27 @@ or later.
 ```ts
 // invoices/acme/workflow.ts
 import { z } from 'zod';
-import { createWorkflow, file } from '@eigenpal/automations';
+import { createExtractor, createWorkflow, file } from '@eigenpal/automations';
 
 const Invoice = z.object({ vendor: z.string(), total: z.number() });
+const readInvoice = createExtractor({ schema: Invoice });
 
 export default createWorkflow({
   description: 'Read an invoice and return its vendor and total',
   inputSchema: z.object({ file: file({ description: 'The invoice PDF' }) }),
   outputSchema: Invoice,
 })
-  .step({ id: 'parse', type: 'ai.parse', input: ({ input }) => ({ file: input.file }) })
-  .step({
-    id: 'extract',
-    type: 'ai.extract',
-    input: ({ steps }) => ({ text: steps.parse.text, schema: Invoice }),
-  })
-  .output(({ steps }) => steps.extract);
+  .extract({ id: 'invoice', extractor: readInvoice, files: ({ input }) => [input.file] })
+  .output(({ steps }) => steps.invoice.data);
 ```
+
+Here `readInvoice` uses the default parser and stays private to the workflow.
+To run the extractor on its own, move the `createExtractor()` call into
+`extractor.ts` in its own folder and default-export the definition. You can
+also pass a reusable `createParser()` as `parser`.
+Use `.parse()` and `.extract()` for new workflows. Legacy `ai.parse` and
+`ai.extract` steps still run. Use `createQueue()` in a `queue.ts` to publish
+a review policy for a workflow, an agent or a separate integration.
 
 [AUTHORING.md](AUTHORING.md), shipped in this package, is the workflow guide: steps, `.if`, `.branch`,
 `.forEach`, `.parallel`, `.invoke`, code steps, variables, files, tests and evaluators. It matches the SDK you
@@ -87,7 +105,7 @@ Documentation: [docs.eigenpal.com](https://docs.eigenpal.com) (guides, the CLI a
 ## Entry points
 
 - `@eigenpal/automations`: the authoring API (`createWorkflow`, `createStep`, `createAgent`, `createTool`,
-  evaluators, the file types of `@eigenpal/automations/files`). Covered by semver.
+  `createParser`, `createExtractor`, `createQueue`, evaluators, the file types of `@eigenpal/automations/files`). Covered by semver.
 - `@eigenpal/automations/testing` and `@eigenpal/automations/helpers`: test helpers and step helpers. Covered by
   semver.
 - `@eigenpal/automations/runtime` and `@eigenpal/automations/compiler`: internal. The EigenPal worker, CLI and
@@ -136,6 +154,7 @@ agent, as it names a workflow: there is no `id`, `name` or `title` option.
 - `outputSchema`: optional object schema for the validated final answer. Prefer `z.strictObject` to reject unexpected fields.
 - `tools`: optional map of names to `createTool(...)` definitions. Names become model-facing tool names. At most 16; built-in names such as `read`, `write`, `bash` and `finish` are reserved.
 - `maxTurns`, `timeout`, `maxCredits`: optional positive limits. `maxTurns` bounds model requests, including retries; `timeout` is the longest the whole run may take, in milliseconds, as on a workflow: preparation counts, time in the queue or parked for a person does not (sandbox compute is billed separately); `maxCredits` bounds model credits only. One credit is one cent. Limits continue across human-review resumes. Platform ceilings remain 128 turns, 20 active minutes and 10,000 model credits, with any tighter deployment settings still applying. Credit checks use actual usage, without reservations or estimates. A request may cross `maxCredits`; the next model request stops. Account balances similarly allow work while positive, charge actual usage even if it overdraws, and stop subsequent paid work once exhausted. Pay-as-you-go settings still apply.
+- `reviewQueue`: optional; the verification queue people check this agent's reviews in, by the name of the folder that holds its `queue.ts` (`reviewQueue: 'invoice-checks'`). The queue must be in the same project, or the build fails. It is set here only: the model cannot choose or change it. Left out, the reviews stay with the agent, in no queue.
 - `triggers`: how runs start, see [Triggers](#triggers). Left out: by a person in Studio and over the API.
 - `enabled`: `false` switches the agent off without deleting its folder.
 - `files`: optional list of imported files the agent looks up when it needs them: documents (text, PDF, Word, Excel) and skills (`SKILL.md`, which need `.withFilesystem()`), up to 126 (of them at most 31 Word, Excel and skill files; `agent.ts` and `AGENT.md` count toward the 128 source files): `files: [policy, checks]`. See Files below. Evaluators are registered through the chain, never a `createAgent` property.
@@ -584,6 +603,10 @@ Advanced `exactDiff.options` preserve existing comparison semantics:
   array item shapes; the comparison engine validates their use on the actual array.
 
 `rules` is the only option. A setting for the whole selection goes on `$`, and deeper rules inherit it.
+Rules set how a value is compared, never which one: everything `select` returns is compared, a field
+without a rule uses the defaults, and only `ignore: true` leaves one out. To compare only some of the
+selection, ignore the root and name the paths: `rules: { $: { ignore: true }, total: {}, 'lineItems[].sku': {} }`
+compares `total` and each item's `sku` and nothing else.
 
 These options apply to the projection, not to the unselected original output.
 Explicit `null` and empty strings in selected expected values are compared.
