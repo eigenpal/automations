@@ -37,7 +37,7 @@ const configRoots = new Map<string, string | null>();
 function projectRootOf(file: string, roots: Iterable<string>): string | undefined {
   const seen: string[] = [];
   let found: string | null | undefined;
-  for (let dir = dirname(file); found === undefined; ) {
+  for (let dir = dirname(file); found === undefined;) {
     if (configRoots.has(dir)) found = configRoots.get(dir);
     else if (existsSync(`${dir}${sep}${ROOT_CONFIG_FILE}`)) found = dir;
     else {

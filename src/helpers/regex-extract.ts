@@ -253,8 +253,7 @@ export function regexExtractWith(rawConfig: RegexExtractInput): TransformRegexEx
 
 /** What regexExtract reads: text, or a parsed document (its pages give each match its page). */
 export type RegexInput =
-  | string
-  | { readonly pages: readonly { readonly pageIndex: number; readonly text: string }[] };
+  string | { readonly pages: readonly { readonly pageIndex: number; readonly text: string }[] };
 /** The options of regexExtract: today's settings of transform.regex-extract without `input`. */
 export type RegexOptions = Omit<RegexExtractInput, 'input'>;
 /**

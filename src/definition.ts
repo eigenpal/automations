@@ -14,12 +14,7 @@ import type { Retry } from './workflow/nodes.js';
 import type { ProjectFile, ProjectSkill } from './workflow/values.js';
 
 export type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type JsonSchema = { [key: string]: JsonValue };
 /** A zod type, or a JSON Schema written by hand: `jsonSchema<T>({ ... })`. */
 export type DefinitionSchema = z.ZodType | RawJsonSchema;

@@ -87,8 +87,7 @@ export type FieldPointer<T, Depth extends 0[] = []> = 0 extends 1 & T
       : T extends object
         ? {
             [K in keyof T & string]-?:
-              | `/${Escaped<K>}`
-              | `/${Escaped<K>}${FieldPointer<NonNullable<T[K]>, [...Depth, 0]>}`;
+              `/${Escaped<K>}` | `/${Escaped<K>}${FieldPointer<NonNullable<T[K]>, [...Depth, 0]>}`;
           }[keyof T & string]
         : never;
 /** The evidence of each value, by the value's RFC 6901 pointer in `data`: `fields['/lines/0/amount']`. */

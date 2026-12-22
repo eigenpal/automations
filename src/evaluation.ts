@@ -152,9 +152,7 @@ export interface CustomEvaluator<T, In = JsonProjection> {
   readonly evaluate: EvaluationCallback<T, In>;
 }
 export type Evaluator<T, In = JsonProjection> =
-  | ExactDiffEvaluator<T>
-  | LlmJudgeEvaluator<T, In>
-  | CustomEvaluator<T, In>;
+  ExactDiffEvaluator<T> | LlmJudgeEvaluator<T, In> | CustomEvaluator<T, In>;
 /** What `.defineEvaluator(name, ...)` takes: `T` is the automation's output type, `In` its input type. */
 export type EvaluatorInput<T, In = JsonProjection> = EvaluationCallback<T, In> | Evaluator<T, In>;
 export interface WeightedPass<S extends Record<string, number>> {
@@ -182,8 +180,7 @@ export interface CompiledEvaluation {
     | { kind: 'llm_judge'; prompt: string; model?: string; judgedOnly?: string[] }
   >;
   pass:
-    | { kind: 'callback' }
-    | { kind: 'weighted'; weights: Record<string, number>; threshold: number };
+    { kind: 'callback' } | { kind: 'weighted'; weights: Record<string, number>; threshold: number };
 }
 
 /** Compare a typed projection, keeping full dataset expected answers unchanged. */

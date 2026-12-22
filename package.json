@@ -1,6 +1,6 @@
 {
   "name": "@eigenpal/automations",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Typed TypeScript authoring for EigenPal workflows and agents.",
   "type": "module",
   "license": "Apache-2.0",
@@ -71,7 +71,7 @@
     "generate": "bun scripts/gen-registry.ts",
     "generate:check": "bun scripts/gen-registry.ts --check",
     "verify-pack": "bun scripts/verify-pack.ts",
-    "perf:types": "node test/perf/gen.mjs 200 && tsc -p test/perf/tsconfig.json --extendedDiagnostics"
+    "perf:types": "bun test/perf/gen.mjs 200 && tsc -p test/perf/tsconfig.json --extendedDiagnostics"
   },
   "dependencies": {
     "@babel/parser": "7.29.9"
@@ -83,6 +83,6 @@
     "liquidjs": "10.30.1",
     "typescript": "6.0.3",
     "zod": "4.6.7",
-    "bun-types": "1.4.4"
+    "bun-types": "1.5.0"
   }
 }

@@ -889,8 +889,7 @@ export async function execute(
   /** `fail`: ends the run as failed with a business code. Never retried. */
   async function fail(node: StepNode, scope: Scope, path: string, frame: Frame): Promise<never> {
     const given = select(node.input, scope, frame, `${path}.input`) as
-      | { message?: unknown; statusCode?: unknown }
-      | undefined;
+      { message?: unknown; statusCode?: unknown } | undefined;
     const message = given?.message;
     const statusCode = given?.statusCode ?? 422;
     await emit({ kind: 'step.started', path, type: 'fail', attempt: 1 });

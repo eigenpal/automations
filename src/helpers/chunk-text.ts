@@ -164,8 +164,7 @@ export function chunkTextWith(config: TransformTextChunkerConfig): TransformText
 
 /** What chunkText reads: text, or a parsed document (its pages give each chunk its pages). */
 export type ChunkInput =
-  | string
-  | { readonly pages: readonly { readonly pageIndex: number; readonly text: string }[] };
+  string | { readonly pages: readonly { readonly pageIndex: number; readonly text: string }[] };
 export interface ChunkOptions {
   /** Target chunk size in characters, 100 to 100000. The hard ceiling per chunk is 1.5 times this. */
   maxChars: number;

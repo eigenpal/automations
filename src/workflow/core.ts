@@ -660,8 +660,7 @@ export function start(head: Head): BuiltFlow {
 /** The body an arm, a lane or a loop described: a chain, or a chain ended with .output(pick). */
 function bodyOf(result: unknown, where: string, mayPick: boolean): Body {
   const r = result as
-    | { kind?: string; nodes?: Node[]; body?: Body; evaluation?: unknown }
-    | undefined;
+    { kind?: string; nodes?: Node[]; body?: Body; evaluation?: unknown } | undefined;
   if (r?.kind === 'workflow') {
     if (r.evaluation)
       throw new DefinitionError(

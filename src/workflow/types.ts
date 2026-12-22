@@ -150,12 +150,7 @@ interface StepCommon extends Common {
 type Loose<T> = T extends readonly unknown[]
   ? { readonly [K in keyof T]: Loose<T[K]> }
   : T extends
-        | ((...args: never[]) => unknown)
-        | z.ZodType
-        | RawJsonSchema<any>
-        | EnvRef
-        | Date
-        | FileRef
+        ((...args: never[]) => unknown) | z.ZodType | RawJsonSchema<any> | EnvRef | Date | FileRef
     ? T
     : T extends object
       ? { [K in keyof T]?: Loose<T[K]> }
