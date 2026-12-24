@@ -97,7 +97,7 @@ export interface StepInputs {
     };
     /** Free-form guidance shown above the review workspace */
     instructions?: Text;
-    /** The verification queue of this project the task goes to, by name (the folder of its queue.ts). Its schema, selection and instructions apply where the step sets none. */
+    /** The verification queue of this project the task goes to, by name (the folder of its queue.ts). The schema, selection and instructions it sets replace those of this step. */
     queue?: string;
   };
   /** Wait without holding a worker: for a duration, or until a time. */
@@ -310,7 +310,7 @@ export interface StepInputs {
   };
   /** Answer a question from the files of a ZIP archive, with citations. */
   'ai.searchFiles': {
-    /** The ZIP archive to search. */
+    /** The ZIP archive or ASiC container (.asice, .sce, .asics, .scs) to search. */
     archive: FileRef;
     /** Natural-language question to answer from files inside the archive. */
     query: Text;
@@ -494,7 +494,7 @@ export interface StepInputs {
   };
   /** List the entries of a ZIP archive. */
   'file.listArchive': {
-    /** The ZIP archive. */
+    /** The ZIP archive or ASiC container (.asice, .sce, .asics, .scs). */
     archive: FileRef;
     /** Optional folder prefix inside the archive after path normalization (for example invoices or invoices/). */
     prefix?: Text;
@@ -507,7 +507,7 @@ export interface StepInputs {
   };
   /** Take exactly one file out of a ZIP archive. */
   'file.extractArchive': {
-    /** The ZIP archive. */
+    /** The ZIP archive or ASiC container (.asice, .sce, .asics, .scs). */
     archive: FileRef;
     /** The path of the one file to take out, for example entry.path of a file.listArchive entry. */
     path: Text;
@@ -542,7 +542,7 @@ export interface StepInputs {
   };
   /** Send an email through one of the organization's email servers. */
   'email.send': {
-    /** Outbound email server id (`ems_…`) */
+    /** Name or id (`ems_…`) of an email server of the organization */
     server: Text;
     /** Primary recipient(s). String, comma-separated list, or nonempty string array. Combined with cc and bcc, at most 10 recipients. */
     to: Text | readonly Text[];

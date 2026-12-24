@@ -1,5 +1,13 @@
 # @eigenpal/automations
 
+## 1.3.0
+
+### Patch Changes
+
+- f41a571: `eigenpal` uploads `.asice`, `.sce`, `.asics` and `.scs` files as signed containers.
+- c653a6f: The description of `email.send` and the docs in the CLI say that `server` takes the name of an email server, its id (`ems_…`) or a variable.
+- cea2531: The reference of the `review` step now says what happens: the schema, selection and instructions a verification queue sets replace those of the step.
+
 ## 1.2.0
 
 ### Minor Changes
