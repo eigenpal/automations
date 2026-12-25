@@ -1,5 +1,11 @@
 # @eigenpal/automations
 
+## 1.3.1
+
+### Minor Changes
+
+- 0eaf391: `fail` takes an optional `reason` (capital letters, digits and underscores, at most 64 characters) and `details` (a JSON object of at most 4 KB). `eigenpal runs get` and `runs list` show the reason, `expected.json` accepts it in `$error`, and the TypeScript and Python SDKs have `error.reason` and `error.details` on a run. The error guide also suggests how to report findings that do not stop a run.
+
 ## 1.3.0
 
 ### Patch Changes

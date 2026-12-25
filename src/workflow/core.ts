@@ -46,6 +46,7 @@ import {
   type RunResult,
 } from './engine.js';
 import { DefinitionError } from './errors.js';
+import { reasonProblem } from './fail.js';
 import type {
   Body,
   CaseNode,
@@ -850,6 +851,9 @@ function makeFlow(shared: Shared, nodes: readonly Node[]): BuiltFlow {
       if (d.input === undefined) throw new DefinitionError(`${where} needs an input.`);
       if (t === 'fail' && (d.retry !== undefined || d.env !== undefined))
         throw new DefinitionError(`${where}: a fail step is never retried and reads no variables.`);
+      const reason = t === 'fail' ? (d.input as { reason?: unknown } | null)?.reason : undefined;
+      const problem = typeof reason === 'string' ? reasonProblem(reason) : null;
+      if (problem) throw new DefinitionError(`${where}: ${problem}`);
       if (isRawJsonSchema(d.input) || d.input instanceof z.ZodType)
         throw new DefinitionError(`${where}: input is the step's settings object, not a schema.`);
       const env = checkEnv(d.env, where);

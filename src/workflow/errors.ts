@@ -8,20 +8,30 @@ export class SelectorError extends Error {
   override name = 'SelectorError';
 }
 
-/** A step failed and will not be tried again. `statusCode` is set by a `fail` step. */
+/** A step failed and will not be tried again. `statusCode`, `reason` and `details` are set by a `fail` step. */
 export class StepFailedError extends Error {
   override name = 'StepFailedError';
   readonly statusCode?: number;
+  readonly reason?: string;
+  readonly details?: Record<string, unknown>;
   constructor(
     readonly path: string,
     message: string,
-    options: { statusCode?: number; cause?: unknown } = {}
+    options: {
+      statusCode?: number;
+      reason?: string;
+      details?: Record<string, unknown>;
+      cause?: unknown;
+    } = {}
   ) {
     super(
       `${path}: ${message}`,
       options.cause === undefined ? undefined : { cause: options.cause }
     );
     if (options.statusCode !== undefined) this.statusCode = options.statusCode;
+    if (options.reason !== undefined) this.reason = options.reason;
+    // Not enumerable: `details` may hold document data, and printing the error would show it.
+    Object.defineProperty(this, 'details', { value: options.details, enumerable: false });
   }
 }
 

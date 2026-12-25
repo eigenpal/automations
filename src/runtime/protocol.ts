@@ -72,7 +72,16 @@ export type ToHost =
   | { t: 'done'; result: RunResult }
   /** The answer to `evaluate` or `pass`: the callback's JSON value, or that it failed (no message: it may hold data). */
   | { t: 'evaluated'; value?: unknown; error?: true }
-  | { t: 'failed'; error: string; stack?: string; statusCode?: number; path?: string };
+  | {
+      t: 'failed';
+      error: string;
+      stack?: string;
+      path?: string;
+      /** The three a `fail` step gives. A worker or a build older than `reason` and `details` leaves them out. */
+      statusCode?: number;
+      reason?: string;
+      details?: Record<string, unknown>;
+    };
 export type Reply = StepResult | Record<string, string> | undefined;
 /** What a runner of this version announces in `ready.features`. */
 export const RUNNER_FEATURES = [

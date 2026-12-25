@@ -118,6 +118,10 @@ export interface StepInputs {
     statusCode?: number;
     /** Why the run failed, shown on the run. */
     message: Text;
+    /** A code for why, agreed with whoever reads the run, for example WRONG_DOCUMENT_TYPE. Shown as error.reason. Capital letters, digits and underscores, at most 64 characters. */
+    reason?: Uppercase<string>;
+    /** Small data that explains the reason, shown as error.details: at most 4 KB as JSON. Kept with the run and never logged, but it is returned to everyone who may read the run. */
+    details?: Record<string, unknown>;
   };
   /** Read a document: text, layout and pages. */
   'ai.parse': {
@@ -650,7 +654,7 @@ export const STEP_REGISTRY: Readonly<Record<string, StepRegistryEntry>> = {
     today: 'control.fail',
     processor: null,
     required: ['message'],
-    optional: ['statusCode'],
+    optional: ['statusCode', 'reason', 'details'],
     nested: {},
     renamed: {},
     dropped: ['condition'],

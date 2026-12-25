@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { NotDeterministicError, SelectorError, StepFailedError, Suspend } from './errors.js';
+import { detailsProblem, reasonProblem } from './fail.js';
 import type { Body, DocumentKind, Head, InvokeNode, Node, Retry, StepNode } from './nodes.js';
 
 // ------------------------------------------------------------------ protocol
@@ -889,7 +890,7 @@ export async function execute(
   /** `fail`: ends the run as failed with a business code. Never retried. */
   async function fail(node: StepNode, scope: Scope, path: string, frame: Frame): Promise<never> {
     const given = select(node.input, scope, frame, `${path}.input`) as
-      { message?: unknown; statusCode?: unknown } | undefined;
+      { message?: unknown; statusCode?: unknown; reason?: unknown; details?: unknown } | undefined;
     const message = given?.message;
     const statusCode = given?.statusCode ?? 422;
     await emit({ kind: 'step.started', path, type: 'fail', attempt: 1 });
@@ -902,6 +903,13 @@ export async function execute(
       statusCode > 599
     )
       throw new SelectorError(`${path}.input: statusCode must be a whole number from 400 to 599.`);
+    const reason = given?.reason ?? undefined;
+    const details =
+      given?.details == null ? undefined : wire(given.details, `${path}.input.details`);
+    const problem =
+      (reason === undefined ? null : reasonProblem(reason)) ??
+      (details === undefined ? null : detailsProblem(details));
+    if (problem) throw new SelectorError(`${path}.input: ${problem}`);
     await emit({
       kind: 'step.failed',
       path,
@@ -910,7 +918,12 @@ export async function execute(
       willRetry: false,
       statusCode,
     });
-    throw new StepFailedError(path, message, { statusCode });
+    // The event does not carry them: a step's error is shown and traced in more places than the run's.
+    throw new StepFailedError(path, message, {
+      statusCode,
+      ...(reason === undefined ? {} : { reason: reason as string }),
+      ...(details === undefined ? {} : { details: details as Record<string, unknown> }),
+    });
   }
 
   /**

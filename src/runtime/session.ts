@@ -153,6 +153,8 @@ export async function runSession(
               ? {
                   path: error.path,
                   ...(error.statusCode !== undefined ? { statusCode: error.statusCode } : {}),
+                  ...(error.reason !== undefined ? { reason: error.reason } : {}),
+                  ...(error.details !== undefined ? { details: error.details } : {}),
                 }
               : {}),
           })

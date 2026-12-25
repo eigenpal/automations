@@ -398,7 +398,8 @@ and its PR evals run, when a file it imports changes. Reference: https://docs.ei
 
 ## Step types
 
-Engine steps: `code`, `review`, `wait` (`duration` or `until`), `fail` (`message`, `statusCode`).
+Engine steps: `code`, `review`, `wait` (`duration` or `until`), `fail` (`message`, `statusCode`, and a
+`reason` code such as `WRONG_DOCUMENT_TYPE` with small `details` for the system that reads the run).
 AI: `ai.parse`, `ai.extract`, `ai.classify`, `ai.labelPages`, `ai.split`, `ai.segment`, `ai.inspect`,
 `ai.searchFiles`, `ai.describeFigures`.
 Files: `file.fillTemplate`, `file.embedText`, `file.crop`, `file.readSheet`, `file.writeSheet`,
