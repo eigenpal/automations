@@ -12,7 +12,7 @@ export const emailInputSchema = z.object({
     /** Delivery recipients at agent.eigenpal.com, not the original To and Cc headers. */
     to: z.array(z.string()),
     subject: z.string().nullable(),
-    /** Plain text only. An HTML-only message has no text. */
+    /** Plain text. A message with only HTML has the text of its HTML. */
     text: z.string().nullable(),
     messageId: z.string().nullable(),
     attachments: z

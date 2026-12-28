@@ -64,6 +64,49 @@ export function authoringTypeContracts() {
       },
     })
   );
+  // An output nobody typed (`await response.json()`) still takes rules that name its fields.
+  exactDiff({
+    select: (output: any) => output,
+    options: { rules: { lines: { order: 'unordered', matchBy: 'sku' } } },
+  });
+  exactDiff({
+    select: (output: any) => ({ lines: output.lines }),
+    options: {
+      rules: {
+        lines: { order: 'unordered', matchBy: 'sku' },
+        'lines[].price': { numericTolerance: 0.01 },
+      },
+    },
+  });
+  exactDiff({
+    select: (output: any) => ({ invoice: output.invoice, seen: [{ id: 'a' }] }),
+    options: { rules: { 'invoice.lines': { order: 'unordered', matchBy: 'sku' } } },
+  });
+  exactDiff({
+    select: (output: any): { data: { items: any } | null } => output,
+    options: { rules: { 'data.items': { order: 'unordered', matchBy: 'sku' } } },
+  });
+  // One untyped field does not loosen the rules of the typed ones.
+  type Mixed = { lines: { sku: string }[]; metadata: any };
+  exactDiff({
+    select: (output: any): Mixed => output,
+    options: {
+      rules: {
+        // @ts-expect-error misspelled identity of a typed list
+        lines: { order: 'unordered', matchBy: 'skuu' },
+        'metadata.source': { ignore: true },
+      },
+    },
+  });
+  exactDiff({
+    select: (output: any): Mixed => output,
+    options: {
+      rules: {
+        // @ts-expect-error no such field
+        metadataTypo: { ignore: true },
+      },
+    },
+  });
   base.defineEvaluator(
     'bad',
     exactDiff({

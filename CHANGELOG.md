@@ -1,5 +1,24 @@
 # @eigenpal/automations
 
+## 1.3.3
+
+### Patch Changes
+
+- 7378bf4: The docs, also those the CLI shows, now say what `retry` does on an AI step: with `retry` on the step, a failed attempt runs the whole step again and asks the model again. They said that an AI step always runs once. They also say that `invoke` takes no `retry`. The behavior itself did not change.
+- 3500d13: The examples in `eigenpal run --help` and `eigenpal docs read --help` work as they are printed. The first left out two required inputs and the second named a page that does not exist.
+
+  `eigenpal check` no longer says that an old `tmpl_...` template id stops working in 1.3.0. It still runs, and a later release will remove it.
+
+  The SDK reference says what `promote` and `rollback` wait for. `promote` waits by default until the request into the next environment is open. The version is live there only after a person merges the request. `rollback` has no `wait` option: the earlier build is live when it answers.
+
+- 519409f: The Python SDK accepts an API key with a newline at its end, as read from a file; it failed with an error that printed the key. Both SDKs say that the server is not answering for a 502, 503 or 504 of a gateway, not "internal server error". A file input given as a path or text says how to send the file.
+- 2005b1e: `exactDiff` accepts rules and `matchBy` for the fields of an output that has no type, such as one a step returns from `await response.json()`. Before, `matchBy: 'sku'` was a type error there.
+- b183676: A run that got something else in place of a `file()` input now fails with a message that names the form a run start takes: upload the file or send `{ "$fileId": "file_..." }`.
+- 689cf37: The description of `maxInputTokens` of `ai.extract` and `ai.classify` says what happens to a longer text: it is cut at the limit, and the step keeps a warning that says how much of it the model read.
+- 6d75482: A page of `ai.parse` has `textWarnings`: those of its `warnings` that say what may be missing or wrong in its text, without the technical notes.
+- afa9e2c: `regexExtract` with `format: 'iso_number'` reads `1.303,50` as 1303.5 (it gave 1.303), and also `1.303.500`, `0,125` and the accounting forms `1.303,50-` and `(1.303,50)`, which are now negative. `1.303` stays 1.303 and `1,303` stays 1303. `select: 'min'` and `'max'` compare such values as numbers.
+- cb050b2: The `iso_number` format of `regexExtract` no longer joins two amounts when the first has decimals: `12.50 100` and `12.50 EUR 100` give 12.5, not 12.501.
+
 ## 1.3.1
 
 ### Minor Changes

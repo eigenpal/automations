@@ -194,7 +194,7 @@ export interface StepInputs {
     model?: Text;
     /** Reasoning effort for models that support it. Omit to use the selected model's default. */
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-    /** Max input tokens. Truncates input text and logs a warning when exceeded. Omit for no limit. */
+    /** Max input tokens. A longer text is cut at this limit, and the step keeps a warning that says how much of it the model read. Omit for no limit. */
     maxInputTokens?: number;
     /** Whether each field is traced back to the text (its source span and a confidence of high, medium or low), so that a review can show where a value came from and ask about the fields it could not find. "auto" (default): traced with the grounding model, or by plain text alignment when no grounding model is available. "required": the step fails when the grounding model cannot be found. "off": not traced. The grounding is kept with the step, not in its output. */
     grounding?: 'auto' | 'required' | 'off';
@@ -225,7 +225,7 @@ export interface StepInputs {
     model?: Text;
     /** Reasoning effort for models that support it. Omit to use the selected model's default. */
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-    /** Max input tokens. Truncates input text when exceeded. Omit for no limit. */
+    /** Max input tokens. A longer text is cut at this limit, and the step keeps a warning that says how much of it the model read. Omit for no limit. */
     maxInputTokens?: number;
   };
   /** Give every page of a parsed document zero or more labels. */
@@ -354,7 +354,7 @@ export interface StepInputs {
   };
   /** Fill a Word or Excel File template of the project with data and store the result as a file. */
   'file.fillTemplate': {
-    /** The File template: a Word .docx or Excel .xlsx file of the project, imported (import offerLetter from './offer-letter.docx'; template: offerLetter). A run fills the file as its own build has it. Deprecated: an id of the old templates table ('tmpl_...'), which still runs until 1.3.0. */
+    /** The File template: a Word .docx or Excel .xlsx file of the project, imported (import offerLetter from './offer-letter.docx'; template: offerLetter). A run fills the file as its own build has it. Deprecated: an id of the old templates table ('tmpl_...'). It still runs; a later release will remove it. */
     template: ProjectFile | Text;
     /** The values the template refers to, by placeholder name. Word (.docx, docxtemplater): {field} for a value; {#items}...{/items} repeats for each item of a list, with the item's fields inside ({#items}{name}{/items}); {#flag}...{/flag} shows when flag is set and {^flag}...{/flag} when it is not; an object's fields go inside its section ({#client}{name}{/client}), dotted names such as {client.name} are not read. Excel (.xlsx, xlsx-template): {field} or {client.name} in a cell for a value; {table:items.field} in a row repeats that row for each item of items. One pair of braces, as in Word. */
     data: object;

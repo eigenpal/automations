@@ -21,9 +21,11 @@ type ProjectionPath<T, Depth extends number = 4> = [Depth] extends [0]
       ? {
           [K in keyof T & string]:
             | K
-            | (NonNullable<T[K]> extends readonly (infer U)[]
-                ? `${K}[]` | Join<`${K}[]`, ProjectionPath<U, Previous[Depth]>>
-                : Join<K, ProjectionPath<NonNullable<T[K]>, Previous[Depth]>>);
+            | (0 extends 1 & T[K]
+                ? `${K}[]` | `${K}.${string}` | `${K}[].${string}`
+                : NonNullable<T[K]> extends readonly (infer U)[]
+                  ? `${K}[]` | Join<`${K}[]`, ProjectionPath<U, Previous[Depth]>>
+                  : Join<K, ProjectionPath<NonNullable<T[K]>, Previous[Depth]>>);
         }[keyof T & string]
       : never;
 type ArrayIdentityPath<P, D extends number = 4> = [D] extends [0]
@@ -33,13 +35,31 @@ type ArrayIdentityPath<P, D extends number = 4> = [D] extends [0]
     : P extends object
       ? { [K in keyof P]: ArrayIdentityPath<NonNullable<P[K]>, Previous[D]> }[keyof P]
       : never;
+/** Whether the path of a rule ends at or goes through an `any` (`await response.json()`), which has no known fields. */
+type Untyped<P, K> = 0 extends 1 & P
+  ? true
+  : K extends `${infer Head}.${infer Rest}`
+    ? Untyped<FieldAt<NonNullable<P>, Head>, Rest>
+    : 0 extends 1 & FieldAt<NonNullable<P>, K>
+      ? true
+      : false;
+type FieldAt<P, K> = K extends keyof P
+  ? P[K]
+  : K extends `${infer List}[]`
+    ? List extends keyof P
+      ? NonNullable<P[List]> extends readonly (infer U)[]
+        ? U
+        : never
+      : never
+    : never;
 export type SelectedDiffOptions<P> = {
-  rules?: Partial<
-    Record<
-      '$' | ProjectionPath<P>,
-      Omit<ExactDiffRule, 'matchBy'> & { matchBy?: ArrayIdentityPath<P> | ArrayIdentityPath<P>[] }
-    >
-  >;
+  rules?: {
+    [K in '$' | ProjectionPath<P>]?: Omit<ExactDiffRule, 'matchBy'> & {
+      matchBy?: Untyped<P, K> extends true
+        ? string | string[]
+        : ArrayIdentityPath<P> | ArrayIdentityPath<P>[];
+    };
+  };
 };
 /** Stored expected answers may be partial; they are never exposed to the agent. */
 export type DeepPartial<T> = T extends readonly unknown[]

@@ -100,6 +100,59 @@ function applyIsoDate(match: RegExpMatchArray): string | null {
   return `${y.toString().padStart(4, '0')}-${mo.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}`;
 }
 
+const CURRENCY =
+  /(?<!\p{L})(?:EUR|USD|GBP|CHF|CZK|PLN|HUF|RON|BGN|RSD|UAH|TRY|SEK|NOK|DKK|CAD|AUD|JPY|CNY|INR|Euro|Kč|zł|Ft|kr|[Ll]ei|(?:US|R)(?=\$))(?!\p{L})|\p{Sc}/gu;
+
+/**
+ * `(1.303,50)` and `1.303,50-` are how accounting prints a negative amount. Only a currency may stand
+ * beside it: the brackets of `(net 1303.50)` and the dash of `1303.50 - paid` are no sign.
+ */
+function isAccountingNegative(raw: string): boolean {
+  const amount = raw
+    .replace(CURRENCY, '')
+    .trim()
+    .replace(/['’]|\s(?!-)/g, '');
+  return /^(?:\((?:\d+|\d{1,3}(?:[.,]\d{3})+)[.,]\d{2}\)|(?:\d+|\d{1,3}(?:[.,]\d{3})+)[.,]\d{2}-)$/.test(
+    amount
+  );
+}
+
+/**
+ * The first number of the match, written the way documents print it: `1303.5`, `1,303.50`, `1.303,50`,
+ * `1 303,50`, `1'303.50`. A separator splits thousands only when the text can mean nothing else, and `1.303`
+ * and `1,303` have fixed readings: 1.303 (a point is the decimal point) and 1303.
+ */
+function readNumber(raw: string): number {
+  const text = raw
+    .replace(/\p{Cf}/gu, '') // Text of a PDF can hold characters that nobody sees.
+    .replace(/\u2212/g, '-') // The minus sign of typesetting.
+    // The point of `Fr.` or `Rs.500` belongs to the word, the one of `USD.50` to the number.
+    .replace(/\p{L}[.,]+(?!\d{1,2}(?![\d.,'’]|\s\d))/gu, ' ');
+  // `1.303,-` is an amount without cents, and ends there.
+  const noCents = /(?<=\d)[.,][-–—]{1,2}(?!\s?\d)/.exec(text);
+  const number = /^-?[\d.,]*/
+    .exec(
+      text
+        .slice(0, noCents?.index)
+        // The number ends after its decimals: `12.50 100` and `12.50 EUR 100` are two numbers.
+        .replace(/([.,]\d{1,2})[.,'’]\s+\d[^]*$/, '$1')
+        .replace(/([.,]\d+)(?:\s+\d|\s*[^\s\d.,'’-])[^]*$/, '$1')
+        .replace(/[^\d.,-]/g, '')
+    )![0]
+    .replace(/(\d)[.,]+$/, '$1');
+  const digits = number.replace('-', '');
+  let plain = number.replace(/,(?=\d{3}(?:\D|$))/g, '').replace(',', '.');
+  if (
+    /^[1-9]\d{0,2}(?:(?:\.\d{3})+,\d+|(?:\.\d{3}){2,})$/.test(digits) ||
+    (noCents && /^[1-9]\d{0,2}(?:\.\d{3})+$/.test(digits))
+  ) {
+    plain = number.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d*,\d+$/.test(digits) && !/^[1-9]\d{0,2},\d{3}$/.test(digits)) {
+    plain = number.replace(',', '.');
+  }
+  return parseFloat(plain) * (isAccountingNegative(text) ? -1 : 1);
+}
+
 function applyFormat(
   match: RegExpMatchArray,
   raw: string,
@@ -109,8 +162,7 @@ function applyFormat(
     case 'iso_date':
       return applyIsoDate(match);
     case 'iso_number': {
-      const cleaned = raw.replace(/[^\d.,-]/g, '').replace(/,(?=\d{3}(?:\D|$))/g, '');
-      const n = parseFloat(cleaned.replace(',', '.'));
+      const n = readNumber(raw);
       return Number.isFinite(n) ? String(n) : null;
     }
     case 'lower':
@@ -133,16 +185,23 @@ interface MatchHit {
   contextAfter?: string;
 }
 
-function selectHit(hits: MatchHit[], select: string | undefined): MatchHit | null {
+function selectHit(
+  hits: MatchHit[],
+  select: string | undefined,
+  numeric: boolean
+): MatchHit | null {
   if (hits.length === 0) return null;
   if (hits.length === 1) return hits[0];
+  // As text `9` is more than `100`.
+  const atMost = (a: MatchHit, b: MatchHit) =>
+    numeric ? Number(a.value) <= Number(b.value) : a.value <= b.value;
   switch (select) {
     case 'last':
       return hits[hits.length - 1];
     case 'min':
-      return hits.reduce((a, b) => (a.value <= b.value ? a : b));
+      return hits.reduce((a, b) => (atMost(a, b) ? a : b));
     case 'max':
-      return hits.reduce((a, b) => (a.value >= b.value ? a : b));
+      return hits.reduce((a, b) => (atMost(b, a) ? a : b));
     case 'first':
     default:
       return hits[0];
@@ -235,7 +294,7 @@ export function regexExtractWith(rawConfig: RegexExtractInput): TransformRegexEx
       continue;
     }
 
-    const winner = selectHit(hits, field.select);
+    const winner = selectHit(hits, field.select, field.format === 'iso_number');
     if (winner) {
       result[name] = winner.value;
       evidence[name] = evidenceFromHit(winner);

@@ -29,9 +29,11 @@ export interface FileOptions {
 }
 const isFileRef = (v: unknown): v is FileRef =>
   !!v && typeof v === 'object' && typeof (v as { fileId?: unknown }).fileId === 'string';
+const NOT_A_FILE =
+  'Expected a file, not its path or its text: send the file itself, or { "$fileId": "file_..." } of an uploaded one (in the SDKs: { path: "./a.pdf" } in TypeScript, Path("a.pdf") in Python, "$file" in the CLI)';
 /** A file input: `file()`, `file({ description })`, `z.array(file())`, `file().optional()`. */
 export function file(options: FileOptions = {}): z.ZodType<FileRef, FileRef> {
-  return z.custom<FileRef>(isFileRef, { message: 'Expected a file: { fileId }' }).meta({
+  return z.custom<FileRef>(isFileRef, { message: NOT_A_FILE }).meta({
     [FILE_META]: 'file',
     ...(options.description ? { description: options.description } : {}),
     ...(options.source ? { 'x-eigenpal-source': options.source } : {}),

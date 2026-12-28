@@ -151,9 +151,9 @@ Every step and block takes `description`. Steps take `timeout` (milliseconds) an
 Left out on the step and on the workflow, a step runs once. A step without its own `retry` takes the
 workflow's. Only steps that are safe to replay try again, and only after a timeout, a rate limit or a
 retryable server answer: `web.read`, `http.request` with GET or HEAD, and `email.send` when the server did
-not accept the message (so it never sends twice). A `code` step retries only with its own `retry`, never the
-workflow's. A write over HTTP, a `file.*` step, `invoke`, `review` and `wait` run once whatever `retry` says;
-an AI step runs once too and retries its provider calls inside.
+not accept the message (so it never sends twice). A `code` step, a write over HTTP and an AI step
+retry only with their own `retry`, never the workflow's; each attempt of an AI step asks the model again, and
+bills it. A `file.*` step, `review` and `wait` run once whatever `retry` says, and `invoke` takes no `retry`.
 An attempt cut short by the platform (its worker restarted for a deploy or lost the run, its sandbox was
 lost) does not count: the step runs again when the run resumes, with its attempts intact. A step interrupted
 3 times in a row fails the run, since it may be what brings the worker down. A `code` step can therefore run

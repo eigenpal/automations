@@ -61,13 +61,19 @@ installed, so you and your coding assistant can read it offline.
 ## Develop, evaluate and release
 
 ```sh
-eigenpal check                                # types, the authoring rules and the bundle
-eigenpal run acme invoice.pdf                 # your working tree as a draft; nothing live changes
-eigenpal dev                                  # keep drafts in sync with Studio while you edit
-eigenpal eval acme                            # every example in acme/dataset/
-git switch -c read-the-vendor                 # work on a branch: a push to the tracked branch goes live
+# Types, the authoring rules and the bundle
+eigenpal check
+# Your working tree as a draft, so nothing live changes
+eigenpal run acme invoice.pdf
+# Keep drafts in sync with Studio while you edit
+eigenpal dev
+# Every example in acme/dataset/
+eigenpal eval acme
+# Work on a branch: a push to the tracked branch goes live
+git switch -c read-the-vendor
 git commit -am "Read the vendor" && git push -u origin read-the-vendor
-eigenpal release patch --yes                  # merge it into the tracked branch, wait until live, tag it
+# Merge it into the tracked branch, wait until live, tag it
+eigenpal release patch --yes
 ```
 
 The tracked branch (`main` by default) is live: a push to it goes live without a release. Only a new project's
@@ -410,7 +416,8 @@ text:
 
 - `resource_list({ resource })` lists the files.
 - `resource_search({ resource, query })` performs case-insensitive literal search,
-  returning up to ten excerpts with paths and character offsets. No vector service is required.
+  returning up to ten excerpts with paths and character offsets: the first match of each file. A `note` says
+  when it stopped at ten files before it had searched all of them. No vector service is required.
 - `resource_read({ resource, path, offset?, limit? })` reads extracted text, up to
   12,000 characters per call, and returns `nextOffset` for paging.
 

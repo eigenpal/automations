@@ -93,7 +93,10 @@ export interface ParsedPage {
       | 'required_evidence_missing'
       | 'verified_blank';
   };
+  /** Everything noted while the page was read, technical notes included. */
   warnings: string[];
+  /** Those of `warnings` that say what may be missing or wrong in `text`. */
+  textWarnings?: string[];
 }
 /** What `ai.parse` gives. */
 export interface ParsedDocument {
