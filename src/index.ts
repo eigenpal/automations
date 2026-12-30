@@ -268,6 +268,8 @@ export type {
 
 export { emailInputSchema, type EmailInput } from './email-input.js';
 export type {
+  CronSchedule,
+  CronTrigger,
   EmailAlias,
   EmailInputMapping,
   EmailPointer,

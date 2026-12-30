@@ -179,8 +179,8 @@ silently ignored. Use portable constraints such as `.min()` and `.nonnegative()`
 ## Triggers
 
 Both `createWorkflow` and `createAgent` accept `Triggers<Input>`. Studio runs (`manual`) and
-API runs (`api`, including `eigenpal run`) default to on. Email and webhooks are opt-in.
-Change triggers in code and release the project. Only live versions receive deliveries.
+API runs (`api`, including `eigenpal run`) default to on. Email, webhooks and schedules are opt-in.
+Change triggers in code and release the project. Only live versions receive deliveries and run on a schedule.
 For an upgrade from 1.0, check every address in the project before deploying. Copy any
 Studio addresses that you want to keep into code, including their sender and reply rules.
 
@@ -215,7 +215,7 @@ export default createWorkflow({
 - Replies go to Reply-To or From by default and can include results or errors.
   `replyConfig: { mode: 'all' }` can copy other participants. Use `{ on: 'never' }` to disable replies.
 - `enabled: false` on an alias pauses that address. On `triggers.email` it pauses every alias.
-  At the top level of the automation it switches off all four triggers.
+  At the top level of the automation it switches off all five triggers.
 
 The default input contains `email` (from, delivery addresses in `to`, nullable `subject`,
 `text` and `messageId`, and optional attachment metadata) and `_trigger` (type, alias and
@@ -281,6 +281,33 @@ export default createAgent({
   },
 });
 ```
+
+### Run on a schedule
+
+Set `cron` to start runs at fixed times, in UTC:
+
+```ts
+import { createWorkflow } from '@eigenpal/automations';
+import { z } from 'zod';
+
+export default createWorkflow({
+  inputSchema: z.object({ dryRun: z.boolean().default(false) }),
+  triggers: { cron: '0 6 * * *' }, // every day at 06:00 UTC
+}).output(({ input }) => ({ dryRun: input.dryRun }));
+```
+
+| Value                                       | Meaning                                                         |
+| ------------------------------------------- | --------------------------------------------------------------- |
+| `'0 6 * * *'`                               | One schedule                                                    |
+| `['0 6 * * *', '*/15 7-19 * * 1-5']`        | Up to 10 schedules. A time that two of them name starts one run |
+| `{ schedule: '0 6 * * *', enabled: false }` | Kept in the code, but off. `schedule` takes a string or a list  |
+
+- The five fields are minute, hour, day of month, month and day of week. Lists (`1,2`), ranges (`1-5`), steps
+  (`*/15`) and English names (`mon`, `jan`) work. Seconds and shortcuts such as `@daily` do not.
+- A scheduled run gets no input, so every input field must be optional or, in a workflow, have a default.
+- After downtime only the latest missed time runs. A time is skipped while the previous scheduled run still waits to
+  start. A run that has started does not hold back the next one.
+- `eigenpal check` refuses a schedule it cannot read and a date that never comes.
 
 ### Receive webhooks
 

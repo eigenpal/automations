@@ -1,5 +1,17 @@
 # @eigenpal/automations
 
+## 1.3.9
+
+### Minor Changes
+
+- 83ea591: `createWorkflow` and `createAgent` accept `triggers.cron`: a cron string, a list of them, or `{ schedule, enabled }`. `eigenpal check` refuses a string it cannot read, a date that never comes, and a required input that a scheduled run could not get.
+
+### Patch Changes
+
+- 2b3bdfe: A platform step whose input encodes a variable reference, for example `JSON.stringify({ key: env.KEY })`, `encodeURIComponent` or base64, now fails before anything is sent and says which setting it is. Before, the step sent an internal placeholder instead of the variable's value. A reference used as a key fails too, because only values are filled in. An object with its own `toJSON`, such as a decimal or a `URL`, now reaches a platform step as the value that gives, not as its internal fields.
+- 25402c1: A code step that returns something JSON cannot hold (a `bigint`, a `Buffer` or an object that refers back to itself) now fails with a message that names the step and the field, for example `totals: output.rows[1].id is a bigint`. A loop and an inline workflow name the place too, and so does a workflow whose own output holds a `bigint` or refers back to itself. Before, the run failed without saying where.
+- a006f95: The stack of a failed step now includes the errors that caused it. A step that throws a plain object now shows what is in it instead of `[object Object]`.
+
 ## 1.3.3
 
 ### Patch Changes

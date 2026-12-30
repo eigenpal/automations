@@ -6,7 +6,7 @@
  */
 import { executeEvalPass, executeEvaluator } from '../evaluation-chain.js';
 import type { BuiltWorkflow, Manifest } from '../workflow/core.js';
-import { running } from '../workflow/engine.js';
+import { notJson, running } from '../workflow/engine.js';
 import { StepFailedError } from '../workflow/errors.js';
 import { MARK, RUNNER_FEATURES, type ToHost, type ToRunner } from './protocol.js';
 
@@ -143,7 +143,14 @@ export async function runSession(
         },
       })
       .then(
-        (result) => send({ t: 'done', result }),
+        (result) => {
+          try {
+            send({ t: 'done', result });
+          } catch (error) {
+            const why = result.state === 'succeeded' ? notJson(result.output) : undefined;
+            send({ t: 'failed', error: why ? `The workflow's ${why}` : String(error) });
+          }
+        },
         (error: Error) =>
           send({
             t: 'failed',

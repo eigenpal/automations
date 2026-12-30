@@ -85,6 +85,9 @@ Both kinds accept `triggers`. Studio (`manual`) and `api` default to on. Opt in 
 `webhook` with `true` for bearer authentication or an options object. For inbound mail, set
 `email: { aliases: [{ address: 'invoices', allowlist: ['*@acme.com'] }] }`. Use the SDK's
 `emailInputSchema` for the whole message or `email.inputMapping` to select fields and files.
+To run on a schedule, set `cron: '0 6 * * *'` (UTC), a list of such strings, or
+`cron: { schedule: '0 6 * * *', enabled: false }` to keep one that is off. A scheduled run gets no input, so every
+input field must be optional or, in a workflow, have a default.
 For examples, see [Triggers](README.md#triggers).
 
 ## The rules

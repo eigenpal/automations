@@ -355,8 +355,11 @@ export function toJsonSchema(
   delete json.$schema;
   return tidySchema(json) as Record<string, unknown>;
 }
-/** A resolved step input as the host receives it: plain data, zod schemas as JSON Schema, dates as ISO strings. */
-export function wire(value: unknown, where: string): unknown {
+/**
+ * A resolved step input as the host receives it: plain data, zod schemas as JSON Schema, dates as ISO strings, and
+ * an object with a `toJSON` (a decimal, a URL) as what that gives, which is also what it is once stored.
+ */
+export function wire(value: unknown, where: string, asked = false): unknown {
   if (value instanceof z.ZodType) return toJsonSchema(value);
   if (isRawJsonSchema(value)) return value[RAW_SCHEMA];
   if (value instanceof Date) return value.toISOString();
@@ -367,12 +370,24 @@ export function wire(value: unknown, where: string): unknown {
   if (typeof value === 'number' && !Number.isFinite(value))
     throw new SelectorError(`${where} is ${value}, which is not JSON.`);
   if (Array.isArray(value)) return value.map((v, i) => wire(v, `${where}[${i}]`));
-  if (value && typeof value === 'object')
+  if (value && typeof value === 'object') {
+    const { toJSON } = value as { toJSON?: unknown };
+    // Asked once, as JSON.stringify does: an object may give itself, or another one like it.
+    if (!asked && typeof toJSON === 'function') {
+      let json: unknown;
+      try {
+        json = toJSON.call(value, '');
+      } catch (error) {
+        throw new SelectorError(`${where} cannot be turned into JSON: ${messageOf(error)}`);
+      }
+      return wire(json, where, true);
+    }
     return Object.fromEntries(
       Object.entries(value)
         .filter(([, v]) => v !== undefined)
         .map(([k, v]) => [k, wire(v, `${where}.${k}`)])
     );
+  }
   return value;
 }
 function deepFreeze<T>(v: T): T {
@@ -381,6 +396,59 @@ function deepFreeze<T>(v: T): T {
     for (const x of Object.values(v)) deepFreeze(x);
   }
   return v;
+}
+/** A place in an output for a message; a very deep one is cut. */
+const placeOf = (at: string): string => (at.length > 200 ? `${at.slice(0, 200)}...` : at);
+/**
+ * Where `value` holds binary data, which `deepFreeze` cannot freeze. It looks where `deepFreeze` goes, but reads
+ * no getter: an output is read once, when it is stored.
+ */
+function binaryIn(value: unknown, at: string, seen: Set<unknown>): string | undefined {
+  if (!value || typeof value !== 'object' || seen.has(value) || Object.isFrozen(value))
+    return undefined;
+  seen.add(value);
+  if (ArrayBuffer.isView(value) && (value as Uint8Array).length > 0)
+    return `${placeOf(at)} is binary data (${value.constructor.name}), which is not JSON. Return it as text, for example base64`;
+  for (const k of Object.keys(value)) {
+    const v: unknown = Object.getOwnPropertyDescriptor(value, k)?.value;
+    if (!v || typeof v !== 'object') continue;
+    const found = binaryIn(v, Array.isArray(value) ? `${at}[${k}]` : `${at}.${k}`, seen);
+    if (found) return found;
+  }
+  return undefined;
+}
+/** Where `value` holds what `JSON.stringify` refuses: a bigint, or an object inside itself. */
+function refusedIn(value: unknown, at: string, inside: readonly unknown[]): string | undefined {
+  if (typeof value === 'bigint')
+    return typeof (BigInt.prototype as { toJSON?: unknown }).toJSON === 'function'
+      ? undefined
+      : `${placeOf(at)} is a bigint, which is not JSON. Return String(value) or Number(value)`;
+  if (!value || typeof value !== 'object') return undefined;
+  if (inside.includes(value))
+    return `${placeOf(at)} refers back to an object it is part of, which is not JSON. Return only the fields you need`;
+  const within = [...inside, value];
+  const own = (value as { toJSON?: unknown }).toJSON;
+  if (typeof own === 'function') return refusedIn(own.call(value, ''), at, within);
+  for (const [k, v] of Object.entries(value)) {
+    const found = refusedIn(v, Array.isArray(value) ? `${at}[${k}]` : `${at}.${k}`, within);
+    if (found) return found;
+  }
+  return undefined;
+}
+/** Why `output` cannot be sent as JSON, or undefined when it can. Asked only once sending it has failed. */
+export function notJson(output: unknown): string | undefined {
+  try {
+    JSON.stringify(output);
+    return undefined;
+  } catch (error) {
+    let found: string | undefined;
+    try {
+      found = refusedIn(output, 'output', []);
+    } catch {
+      // A getter or a toJSON threw, or the output is too deep to search: the error of JSON.stringify says why.
+    }
+    return found ?? `output cannot be stored as JSON: ${messageOf(error)}`;
+  }
 }
 
 // ---------------------------------------------------- variables (`env`)
@@ -393,8 +461,8 @@ export const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
  * document, a webhook payload, a run input) would otherwise be filled in with the variable's value.
  */
 // Made on first use, not at import: agent definitions load this module in a sandbox without `crypto`.
-let envTokenState: { nonce: string; pattern: RegExp } | undefined;
-function envTokens(): { nonce: string; pattern: RegExp } {
+let envTokenState: { nonce: string; pattern: RegExp; changed: RegExp } | undefined;
+function envTokens(): { nonce: string; pattern: RegExp; changed: RegExp } {
   if (!envTokenState) {
     const bytes = new Uint8Array(12);
     globalThis.crypto.getRandomValues(bytes);
@@ -402,32 +470,59 @@ function envTokens(): { nonce: string; pattern: RegExp } {
     envTokenState = {
       nonce,
       pattern: new RegExp(`\u0002${nonce}:([A-Za-z_][A-Za-z0-9_]*)\u0003`, 'g'),
+      // What encoding leaves of a token: its nonce, or the nonce's base64 at each of the three offsets.
+      changed: new RegExp(
+        `${nonce}(?:(?::|%3A)([A-Za-z_][A-Za-z0-9_]*))?|${[0, 1, 2]
+          .map((n) => btoa('-'.repeat(n) + nonce).slice(n && n + 1, 30))
+          .join('|')}`,
+        'i'
+      ),
     };
   }
   return envTokenState;
 }
 const envToken = (name: string): string => `\u0002${envTokens().nonce}:${name}\u0003`;
 const FOREIGN_ENV_REFERENCE = /\{\{\s*env\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}/;
-/** A string of a platform step's input as it goes on the wire: tokens become references, a reference in data is refused. */
-function wireString(value: string, where: string): string {
+/**
+ * A string of a platform step's input as it goes on the wire: tokens become references, and a reference in data is
+ * refused. So is a token that was encoded: the worker could not fill it in, and would send it as it is.
+ */
+function wireString(value: string, where: string, declared: readonly string[]): string {
   const foreign = FOREIGN_ENV_REFERENCE.exec(value);
   if (foreign)
     throw new SelectorError(
       `${where} holds the text "${foreign[0]}", which the worker would fill in with a variable. Variables come from env.NAME (listed in the step's env), never from data such as a document or the run's input.`
     );
-  return value.includes('\u0002')
-    ? value.replace(envTokens().pattern, (_m, n: string) => envReference(n))
-    : value;
+  if (!declared.length) return value;
+  const { pattern, changed } = envTokens();
+  const wired = value.replace(pattern, (_m, n: string) => envReference(n));
+  const encoded = changed.exec(wired);
+  if (encoded) {
+    const names = declared.includes(encoded[1] ?? '') ? [encoded[1]] : declared;
+    throw new SelectorError(
+      `${where} changes the reference ${names.map((n) => `env.${n}`).join(' or ')}, for example with JSON.stringify, encodeURIComponent, new URL or base64. In a platform step it stands for a value that is filled in later, so the change would not reach that value. Use it whole or inside a template literal: give body an object instead of JSON.stringify, and keep a value that has to be encoded in the variable already encoded.`
+    );
+  }
+  return wired;
+}
+/** A key of a platform step's input. The worker fills in values only, so a reference here would be sent as it is. */
+function wireKey(key: string, where: string, declared: readonly string[]): string {
+  const wired = wireString(key, `${where} (a key)`, declared);
+  if (wired !== key)
+    throw new SelectorError(
+      `${where} uses the reference ${wired.replace(/\{\{ (env\.\w+) \}\}/g, '$1')} as a key. Only a value can hold a reference: write the key out.`
+    );
+  return wired;
 }
 /** A platform step's wired input with its `env` tokens as references (see {@link wireString}). */
-function wireEnv(value: unknown, where: string): unknown {
-  if (typeof value === 'string') return wireString(value, where);
-  if (Array.isArray(value)) return value.map((v, i) => wireEnv(v, `${where}[${i}]`));
+function wireEnv(value: unknown, where: string, declared: readonly string[]): unknown {
+  if (typeof value === 'string') return wireString(value, where, declared);
+  if (Array.isArray(value)) return value.map((v, i) => wireEnv(v, `${where}[${i}]`, declared));
   if (value && typeof value === 'object')
     return Object.fromEntries(
       Object.entries(value).map(([k, v]) => [
-        wireString(k, `${where} (a key)`),
-        wireEnv(v, `${where}.${k}`),
+        wireKey(k, where, declared),
+        wireEnv(v, `${where}.${k}`, declared),
       ])
     );
   return value;
@@ -583,6 +678,26 @@ export async function execute(
   const runId = options.runId ?? 'local';
   const emit = async (e: RunEvent) => {
     await host.event?.(e);
+  };
+  /** Emit the event that stores an output the project's code made. Gives the reason when it cannot be stored. */
+  const emitOutput = async (
+    e: Extract<RunEvent, { output: unknown }>
+  ): Promise<string | undefined> => {
+    let binary: string | undefined;
+    try {
+      binary = binaryIn(e.output, 'output', new Set());
+    } catch {
+      // Too deep to search, which is no reason to refuse it.
+    }
+    if (binary) return binary;
+    try {
+      await emit(e);
+      return undefined;
+    } catch (error) {
+      const why = notJson(e.output);
+      if (why === undefined) throw error;
+      return why;
+    }
   };
   const noEnv = (where: string) => envView({}, [], where, 'none');
   /** The files every step of this run produced, by step path: what an inline invoke gives as `files`. */
@@ -827,7 +942,7 @@ export async function execute(
             path,
             id: node.id,
             type: node.type,
-            input: wireEnv(wire(selected, `${path}.input`), `${path}.input`),
+            input: wireEnv(wire(selected, `${path}.input`), `${path}.input`, names),
             attempt,
             maxAttempts: max + free,
             idempotencyKey,
@@ -851,7 +966,7 @@ export async function execute(
           path,
           attempt,
           error: messageOf(error),
-          stack: (error as Error)?.stack,
+          stack: stackOf(error),
           willRetry,
         });
         if (!willRetry)
@@ -874,14 +989,23 @@ export async function execute(
         });
         throw new Suspend([{ path, reason: result.suspend }]);
       }
-      await emit({
-        kind: 'step.completed',
+      const completed = {
+        kind: 'step.completed' as const,
         path,
         type: node.type,
         attempt,
         output: result.output,
         ...(codeReads ? { reads: codeReads } : {}),
-      });
+      };
+      if (!isCode) await emit(completed);
+      else {
+        // It fails the same way on every attempt: never tried again.
+        const error = await emitOutput(completed);
+        if (error !== undefined) {
+          await emit({ kind: 'step.failed', path, attempt, error, willRetry: false });
+          throw new StepFailedError(path, error);
+        }
+      }
       keepFiles(path, node.type, result.output);
       return deepFreeze(result.output);
     }
@@ -1021,16 +1145,21 @@ export async function execute(
         value = checked.data;
       }
       const prefix = `${path}/`;
-      const output = deepFreeze(
-        node.document
-          ? value
-          : invoked(
-              value,
-              produced.filter((p) => p.path.startsWith(prefix)).flatMap((p) => p.files)
-            )
-      );
-      await emit({ kind: 'step.completed', path, type: 'invoke', attempt: 1, output });
-      return output;
+      const output = node.document
+        ? value
+        : invoked(
+            value,
+            produced.filter((p) => p.path.startsWith(prefix)).flatMap((p) => p.files)
+          );
+      const refused = await emitOutput({
+        kind: 'step.completed',
+        path,
+        type: 'invoke',
+        attempt: 1,
+        output,
+      });
+      if (refused !== undefined) throw new StepFailedError(path, refused);
+      return deepFreeze(output);
     }
     if (!host.invoke)
       throw new StepFailedError(
@@ -1269,7 +1398,8 @@ export async function execute(
       };
       await together(Array.from({ length: Math.min(node.concurrency, items.length) }, lane));
     }
-    await emit({ kind: 'loop.completed', path, output: results });
+    const refused = await emitOutput({ kind: 'loop.completed', path, output: results });
+    if (refused !== undefined) throw new StepFailedError(path, refused);
     put(scope, node.id, path, deepFreeze(results));
   }
 
@@ -1411,5 +1541,38 @@ function checkWait(input: unknown, path: string): void {
   }
 }
 
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+/** An error's stack with those of the errors that caused it: `fetch failed` says why only in its cause. */
+function stackOf(error: unknown): string | undefined {
+  const stacks: string[] = [];
+  const seen = new Set<unknown>();
+  try {
+    let at = error;
+    while (at != null && !seen.has(at) && seen.size < 10) {
+      seen.add(at);
+      const { stack, message } = at as Partial<Error>;
+      // An object that is no error, such as an API's answer, says more than its message: all of it is kept.
+      const said = stack ?? (at instanceof Error ? message : JSON.stringify(at));
+      // Text that the step threw itself is its `error` already.
+      if (typeof at === 'object') stacks.push(String(said));
+      else if (stacks.length > 0) stacks.push(String(at));
+      // Read last: a cause that cannot be read must not cost what is known already.
+      at = (at as Partial<Error>).cause;
+    }
+  } catch {
+    // A getter of the error threw. It must not take the place of the error, nor of the step's next try.
+  }
+  return stacks.join('\n\nCaused by: ') || undefined;
+}
+/** What an error says in a sentence. An object without a message is in the step's stack (`stackOf`). */
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  try {
+    const { message } = (error ?? {}) as Partial<Error>;
+    if (typeof message === 'string' && message) return message;
+    const text = String(error);
+    if (text !== '[object Object]') return text;
+  } catch {
+    // It cannot be read, which must not take the place of the step's failure.
+  }
+  return 'The step threw an object that has no message.';
+}

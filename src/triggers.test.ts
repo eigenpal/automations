@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { compileAgent } from './compiler';
 import {
   createAgent,
+  createParser,
   createWorkflow,
   emailInputSchema,
   jsonSchema,
@@ -95,6 +96,57 @@ describe('triggers: one shape for agents and workflows', () => {
         triggers: { email: { aliases: [alias], inputMapping: { from: '/email/from' } } },
       })
     ).not.toThrow();
+  });
+
+  test('both kinds take schedules, one or several, on or off', () => {
+    const date = z.string().optional();
+    const agent = (cron: unknown) =>
+      compileAgent(
+        createAgent({ inputSchema: z.object({ date }), triggers: { cron } } as AgentOptions)
+      ).manifest.triggers.cron;
+    const workflow = (cron: unknown) =>
+      createWorkflow({
+        inputSchema: z.object({ date, dryRun: z.boolean().default(false) }),
+        triggers: { cron },
+      } as never)
+        .output(() => 1)
+        .describe().triggers?.cron;
+    for (const of of [agent, workflow]) {
+      expect(of('0 6 * * *')).toEqual({ schedule: ['0 6 * * *'], enabled: true });
+      expect(of(['0 6 * * *', ' 7  7-19 * * 1-5', '0 6 * * *'])).toEqual({
+        schedule: ['0 6 * * *', '7 7-19 * * 1-5'],
+        enabled: true,
+      });
+      expect(of({ schedule: '0 6 * * *', enabled: false })).toEqual({
+        schedule: ['0 6 * * *'],
+        enabled: false,
+      });
+      expect(of(undefined)).toBeUndefined();
+    }
+  });
+
+  test.each([
+    ['0 6 * *', 'triggers.cron: "0 6 * *" is not a schedule: write five fields'],
+    [{ schedule: '0 0 30 2 *' }, 'names a date that never comes'],
+    [['0 6 * * *', '61 * * * *'], '"61" is not a valid minute'],
+    [{ schedule: '0 6 * * *', enabled: 'no' }, 'triggers.cron.enabled: Use true or false.'],
+    [{ schedule: '0 6 * * *', input: {} }, '"input" is not an option'],
+    [true, "triggers.cron: Write a schedule such as '0 6 * * *'"],
+    [[], "triggers.cron: Write a schedule such as '0 6 * * *'"],
+    [{ enabled: false }, "triggers.cron: Write a schedule such as '0 6 * * *'"],
+  ])('both kinds refuse the schedule %j', (cron, message) => {
+    const of = (make: () => unknown) => expect(make).toThrow(message);
+    of(() => createAgent({ triggers: { cron } } as AgentOptions));
+    of(() => createWorkflow({ inputSchema: z.object({}), triggers: { cron } } as never));
+  });
+
+  test('a schedule brings no input: a required one is refused, for documents too', () => {
+    const cron = '0 6 * * *';
+    for (const of of [agent, workflow])
+      expect(of({ cron })).toThrow(
+        'a scheduled run gets no input, so make the required input "text"'
+      );
+    expect(() => createParser({ triggers: { cron } })).toThrow('the required input "files"');
   });
 
   test('the fields of a hand-written JSON Schema input can be mapped too', () => {

@@ -3,6 +3,7 @@
  * here when the file is loaded, and both manifests hold what {@link normalizeTriggers} gives.
  */
 import { z } from 'zod';
+import { parseCron } from './cron.js';
 import type { EmailInput } from './email-input.js';
 import type { fieldsOf } from './schema-check.js';
 import {
@@ -122,6 +123,18 @@ export interface EmailTrigger<I = unknown> {
   inputMapping?: EmailInputMapping<I>;
 }
 
+/**
+ * Five cron fields (minute, hour, day of month, month, day of week) in UTC: `'0 6 * * *'` is every day at 06:00.
+ * Use a list of up to 10 for times that one string cannot express. A time that two of them name starts one run.
+ */
+export type CronSchedule = string | readonly string[];
+/** A schedule that can be switched off and stay in the code. */
+export interface CronTrigger {
+  schedule: CronSchedule;
+  /** false keeps the schedule and starts nothing. Default true. */
+  enabled?: boolean;
+}
+
 export interface Triggers<I = unknown> {
   /** Runs started by a person in Studio. On unless set to false. */
   manual?: boolean;
@@ -131,14 +144,20 @@ export interface Triggers<I = unknown> {
   email?: EmailTrigger<I>;
   /** `true` is short for `{ auth: ['bearer'] }`. */
   webhook?: boolean | WebhookTrigger<I>;
+  /**
+   * Start a run at set times, in UTC: `'0 6 * * *'`. The run gets no input, so every input is optional or has
+   * a default. `{ schedule: '0 6 * * *', enabled: false }` keeps the schedule and starts nothing.
+   */
+  cron?: CronSchedule | CronTrigger;
 }
 
-/** The triggers as a manifest holds them: `manual` and `api` filled in, email addresses as the part before the @, the rest as written. */
+/** The triggers as a manifest holds them: `manual` and `api` filled in, email addresses as the part before the @, schedules as a list, the rest as written. */
 export interface NormalizedTriggers {
   manual: boolean;
   api: boolean;
   email?: EmailTrigger<unknown>;
   webhook?: WebhookTriggerOptions;
+  cron?: { schedule: string[]; enabled: boolean };
 }
 
 const domain = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+';
@@ -183,6 +202,37 @@ const aliasSchema = z.strictObject({
   requireSenderAuth: z.boolean().optional(),
   enabled: z.boolean().optional(),
 });
+const MAX_SCHEDULES = 10;
+/** One readable sentence for each mistake: a union would only say "Invalid input". */
+const cronSchema = z.unknown().transform((written, context) => {
+  const fail = (message: string, path: (string | number)[] = []) => {
+    context.addIssue({ code: 'custom', message, path });
+    return z.NEVER;
+  };
+  const isObject = !!written && typeof written === 'object' && !Array.isArray(written);
+  const { schedule, enabled, ...rest } = (isObject ? written : { schedule: written }) as Record<
+    string,
+    unknown
+  >;
+  const [unknown] = Object.keys(rest);
+  if (unknown) return fail(`"${unknown}" is not an option. The options are schedule and enabled.`);
+  if (enabled !== undefined && typeof enabled !== 'boolean')
+    return fail('Use true or false.', ['enabled']);
+  const list: unknown[] = Array.isArray(schedule) ? schedule : [schedule];
+  if (!list.length || !list.every((item) => typeof item === 'string'))
+    return fail(
+      "Write a schedule such as '0 6 * * *' (every day at 06:00 UTC), a list of them, or { schedule, enabled }."
+    );
+  if (list.length > MAX_SCHEDULES) return fail(`Use at most ${MAX_SCHEDULES} schedules.`);
+  try {
+    list.forEach((item) => parseCron(item));
+  } catch (error) {
+    return fail((error as Error).message);
+  }
+  // One spelling of the same schedule: a deploy that only changes spaces changes nothing.
+  const schedules = [...new Set(list.map((item) => item.trim().split(/\s+/).join(' ')))];
+  return { schedule: schedules, enabled: enabled ?? true };
+});
 export const triggersSchema = z.strictObject({
   manual: z.boolean().optional(),
   api: z.boolean().optional(),
@@ -208,6 +258,7 @@ export const triggersSchema = z.strictObject({
     })
     .optional(),
   webhook: z.union([z.boolean(), z.record(z.string(), z.unknown())]).optional(),
+  cron: cronSchema.optional(),
 });
 
 /** Check `triggers` and fill in its defaults. `where` names the call for the error. */
@@ -232,7 +283,7 @@ export function normalizeTriggers(
         })),
       }
     );
-  const { manual, api, email, webhook } = parsed.data;
+  const { manual, api, email, webhook, cron } = parsed.data;
   const hook =
     webhook && typeof webhook === 'object' ? WebhookOptionsSchema.safeParse(webhook) : null;
   if (hook && !hook.success)
@@ -253,10 +304,16 @@ export function normalizeTriggers(
           `triggers.${trigger}.inputMapping.${field}: map the required input "${field}".`
         );
   }
+  const [required] = (cron && inputFields?.required) || [];
+  if (required !== undefined)
+    throw new DefinitionError(
+      `triggers.cron: a scheduled run gets no input, so make the required input "${required}" optional or, in a workflow, give it a default.`
+    );
   return {
     manual: manual ?? true,
     api: api ?? true,
     ...(email ? { email } : {}),
     ...(webhook === true ? { webhook: { auth: ['bearer'] } } : hook ? { webhook: hook.data } : {}),
+    ...(cron ? { cron } : {}),
   };
 }
